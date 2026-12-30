@@ -2166,6 +2166,48 @@
   gap: 8px;
 }
 
+.activity__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.activity__live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.activity__live--live {
+  color: var(--success, #16a34a);
+}
+
+.activity__live--live::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.activity__item--new {
+  animation: activity-highlight 2.4s ease;
+}
+
+@keyframes activity-highlight {
+  0% { background: var(--surface-2); }
+  100% { background: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity__item--new {
+    animation: none;
+    background: var(--surface-2);
+  }
+}
+
 .activity__title {
   margin: 0;
   font-size: 14px;

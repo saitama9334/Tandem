@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Activity, RefreshCw } from 'lucide-react';
+import { Activity, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import type { Project, ProjectActivityEvent } from '@/types/models';
-import { activityService } from '@/services';
-import { supabase } from '@/lib/supabase';
+import { useProjectActivity } from './useProjectActivity';
 import { Avatar, Button, EmptyState, ErrorState, Skeleton } from '@/components/ui';
 import { formatRelativeDate } from '@/lib/format';
 
@@ -10,9 +8,8 @@ interface ActivityPanelProps {
   project: Project;
 }
 
-const PAGE_SIZE = 20;
-
 function describeEvent(event: ProjectActivityEvent): string {
+  // Imported type is already available through the hook's event type.
   const actor = event.actorName || 'Someone';
   const metadata = event.metadata ?? {};
   const path = typeof metadata.path === 'string' ? metadata.path : null;
@@ -70,54 +67,17 @@ function dayLabel(iso: string): string {
 }
 
 export function ActivityPanel({ project }: ActivityPanelProps) {
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [events, setEvents] = useState<ProjectActivityEvent[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-
-  const load = useCallback(async (nextOffset: number, append: boolean) => {
-    if (append) setLoadingMore(true);
-    else setStatus('loading');
-    setError(null);
-    const result = await activityService.list(project.id, { limit: PAGE_SIZE, offset: nextOffset });
-    if (result.ok) {
-      setEvents((prev) => (append ? [...prev, ...result.data.events] : result.data.events));
-      setHasMore(result.data.hasMore);
-      setOffset(nextOffset + result.data.events.length);
-      setStatus('ready');
-    } else {
-      setError(result.error.message);
-      setStatus('error');
-    }
-    setLoadingMore(false);
-  }, [project.id]);
-
-  useEffect(() => {
-    setEvents([]);
-    setOffset(0);
-    setHasMore(false);
-    void load(0, false);
-  }, [load]);
-
-  useEffect(() => {
-    if (!supabase) return;
-    const channel = supabase
-      .channel(`project-activity:${project.id}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'project_activity', filter: `project_id=eq.${project.id}` },
-        () => {
-          void load(0, false);
-        },
-      )
-      .subscribe();
-
-    return () => {
-      void channel.unsubscribe();
-    };
-  }, [project.id, load]);
+  const {
+    events,
+    status,
+    error,
+    hasMore,
+    loadingMore,
+    connectionStatus,
+    newEventIds,
+    loadMore,
+    reload,
+  } = useProjectActivity(project.id);
 
   if (status === 'loading') {
     return (
@@ -136,19 +96,31 @@ export function ActivityPanel({ project }: ActivityPanelProps) {
       <ErrorState
         title="Activity could not be loaded"
         message={error ?? 'Try again in a moment.'}
-        onRetry={() => void load(0, false)}
+        onRetry={() => void reload()}
       />
     );
   }
 
   if (events.length === 0) {
     return (
-      <EmptyState
-        compact
-        icon={<Activity size={18} />}
-        title="No activity yet"
-        description="Actions in this project will appear here for all members."
-      />
+      <div className="activity">
+        <div className="activity__head">
+          <h2 className="activity__title">Activity</h2>
+          <span
+            className={`activity__live activity__live--${connectionStatus === 'live' ? 'live' : 'reconnecting'}`}
+            aria-label={connectionStatus === 'live' ? 'Live activity connected' : 'Activity reconnecting'}
+          >
+            {connectionStatus === 'live' ? <Wifi size={12} aria-hidden="true" /> : <WifiOff size={12} aria-hidden="true" />}
+            {connectionStatus === 'live' ? 'Live' : 'Reconnecting'}
+          </span>
+        </div>
+        <EmptyState
+          compact
+          icon={<Activity size={18} />}
+          title="No activity yet"
+          description="Actions in this project will appear here for all members."
+        />
+      </div>
     );
   }
 
@@ -165,14 +137,23 @@ export function ActivityPanel({ project }: ActivityPanelProps) {
     <div className="activity">
       <div className="activity__head">
         <h2 className="activity__title">Activity</h2>
-        <Button
-          size="sm"
-          variant="ghost"
-          iconLeft={<RefreshCw size={13} aria-hidden="true" />}
-          onClick={() => void load(0, false)}
-        >
-          Refresh
-        </Button>
+        <div className="activity__head-actions">
+          <span
+            className={`activity__live activity__live--${connectionStatus === 'live' ? 'live' : 'reconnecting'}`}
+            aria-label={connectionStatus === 'live' ? 'Live activity connected' : 'Activity reconnecting'}
+          >
+            {connectionStatus === 'live' ? <Wifi size={12} aria-hidden="true" /> : <WifiOff size={12} aria-hidden="true" />}
+            {connectionStatus === 'live' ? 'Live' : 'Reconnecting'}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            iconLeft={<RefreshCw size={13} aria-hidden="true" />}
+            onClick={() => void reload()}
+          >
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {groups.map((group) => (
@@ -180,7 +161,10 @@ export function ActivityPanel({ project }: ActivityPanelProps) {
           <h3 className="activity__group-label">{group.label}</h3>
           <ul className="activity__list">
             {group.items.map((event) => (
-              <li key={event.id} className="activity__item">
+              <li
+                key={event.id}
+                className={`activity__item${newEventIds.has(event.id) ? ' activity__item--new' : ''}`}
+              >
                 <Avatar name={event.actorName} size="sm" />
                 <div className="activity__text">
                   <p className="activity__desc">{describeEvent(event)}</p>
@@ -196,7 +180,7 @@ export function ActivityPanel({ project }: ActivityPanelProps) {
 
       {hasMore && (
         <div className="activity__more">
-          <Button size="sm" variant="secondary" loading={loadingMore} onClick={() => void load(offset, true)}>
+          <Button size="sm" variant="secondary" loading={loadingMore} onClick={() => void loadMore()}>
             Load more
           </Button>
         </div>
