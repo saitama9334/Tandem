@@ -1,0 +1,1333 @@
+-- Tandem — Phase 2 schema for Supabase (PostgreSQL).
+-- Run this once in the Supabase SQL Editor for a new project.
+-- It is safe to run again: every object is created only if missing,
+-- except functions, which are replaced.
+--
+-- Security model:
+--   * Every table has Row Level Security (RLS) enabled.
+--   * Project access comes from project_members only. Team membership is not
+--     part of this phase and never grants project access by itself.
+--   * Invitations are checked on the server by SECURITY DEFINER functions.
+--     The frontend sends only the token; it never decides access.
+
+create extension if not exists pgcrypto;
+
+-- =========================================================
+-- Tables
+-- =========================================================
+
+create table if not exists public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  display_name text not null check (char_length(display_name) between 1 and 80),
+  username text unique check (username ~ '^[a-z0-9](?:[a-z0-9-]{1,22}[a-z0-9])$'),
+  bio text not null default '' check (char_length(bio) <= 200),
+  workspace_name text check (workspace_name is null or char_length(workspace_name) between 2 and 40),
+  experience text check (experience in ('beginner', 'learning', 'experienced')),
+  work_mode text check (work_mode in ('solo', 'team')),
+  onboarding_completed boolean not null default false,
+  onboarding_completed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.projects (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references public.profiles (id) on delete cascade,
+  name text not null check (char_length(name) between 2 and 48),
+  description text not null default '' check (char_length(description) <= 240),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.project_members (
+  project_id uuid not null references public.projects (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  role text not null check (role in ('owner', 'admin', 'member', 'viewer')),
+  added_at timestamptz not null default now(),
+  primary key (project_id, user_id)
+);
+
+create table if not exists public.project_files (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects (id) on delete cascade,
+  path text not null,
+  language text not null default 'Plain text',
+  content text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (project_id, path)
+);
+
+create table if not exists public.project_invitations (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects (id) on delete cascade,
+  token uuid not null unique default gen_random_uuid(),
+  role text not null default 'member' check (role in ('admin', 'member', 'viewer')),
+  email text,
+  created_by uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default now() + interval '7 days',
+  accepted_at timestamptz,
+  accepted_by uuid references public.profiles (id) on delete set null,
+  revoked_at timestamptz
+);
+
+create index if not exists project_members_user_idx on public.project_members (user_id);
+create index if not exists project_files_project_idx on public.project_files (project_id);
+create index if not exists project_invitations_project_idx on public.project_invitations (project_id);
+
+-- =========================================================
+-- Phase 4: Teams
+-- =========================================================
+-- A team is a home for projects. Team membership gives no access to the
+-- team's projects by itself: every project keeps its own project_members.
+-- A project can be personal (team_id is null) or belong to one team.
+-- Joining or leaving a team never changes owner_id, files or members.
+
+create table if not exists public.teams (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references public.profiles (id) on delete cascade,
+  name text not null check (char_length(name) between 2 and 60),
+  description text not null default '' check (char_length(description) <= 240),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.team_members (
+  team_id uuid not null references public.teams (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  role text not null check (role in ('owner', 'member')),
+  added_at timestamptz not null default now(),
+  primary key (team_id, user_id)
+);
+
+create table if not exists public.team_invitations (
+  id uuid primary key default gen_random_uuid(),
+  team_id uuid not null references public.teams (id) on delete cascade,
+  token uuid not null unique default gen_random_uuid(),
+  role text not null default 'member' check (role in ('member')),
+  email text,
+  created_by uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default now() + interval '7 days',
+  accepted_at timestamptz,
+  accepted_by uuid references public.profiles (id) on delete set null,
+  declined_at timestamptz,
+  revoked_at timestamptz
+);
+
+alter table public.projects
+  add column if not exists team_id uuid references public.teams (id) on delete set null;
+
+create index if not exists team_members_user_idx on public.team_members (user_id);
+create index if not exists team_invitations_team_idx on public.team_invitations (team_id);
+create index if not exists projects_team_idx on public.projects (team_id);
+
+-- =========================================================
+-- Phase 5: Project tasks
+-- =========================================================
+-- A task belongs to one project. Tasks are visible to project members only.
+-- All changes go through the functions below, which check the signed-in
+-- user's project role and that the assignee is a project member.
+
+create table if not exists public.project_tasks (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects (id) on delete cascade,
+  title text not null check (char_length(title) between 1 and 120),
+  description text not null default '' check (char_length(description) <= 2000),
+  status text not null default 'todo' check (status in ('todo', 'in_progress', 'done')),
+  priority text not null default 'medium' check (priority in ('low', 'medium', 'high')),
+  assignee_id uuid references public.profiles (id) on delete set null,
+  created_by uuid references public.profiles (id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists project_tasks_project_idx on public.project_tasks (project_id);
+create index if not exists project_tasks_assignee_idx on public.project_tasks (assignee_id);
+
+-- =========================================================
+-- Helpers and triggers
+-- =========================================================
+
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+-- Create a profile row for each new auth user, by email/password or Google.
+-- Email sign-up sends display_name; Google sends full_name and name. Usernames
+-- are generated from the display name and made unique with a numeric suffix.
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  display text;
+  base text;
+  candidate text;
+  suffix int := 0;
+begin
+  display := coalesce(
+    nullif(trim(new.raw_user_meta_data ->> 'display_name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'name'), ''),
+    split_part(new.email, '@', 1)
+  );
+  base := lower(regexp_replace(display, '[^a-zA-Z0-9]+', '-', 'g'));
+  base := trim(both '-' from base);
+  base := left(base, 20);
+  if char_length(base) < 3 then
+    base := 'user-' || substr(replace(new.id::text, '-', ''), 1, 6);
+  end if;
+
+  candidate := base;
+  while exists (select 1 from public.profiles where username = candidate) loop
+    suffix := suffix + 1;
+    candidate := left(base, 20) || '-' || suffix::text;
+  end loop;
+
+  insert into public.profiles (id, display_name, username)
+  values (new.id, left(display, 80), candidate);
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- Give a new project an owner membership and a starter README.
+create or replace function public.handle_new_project()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  insert into public.project_members (project_id, user_id, role)
+  values (new.id, new.owner_id, 'owner');
+
+  insert into public.project_files (project_id, path, language, content)
+  values (
+    new.id,
+    'README.md',
+    'Markdown',
+    '# ' || new.name || E'\n\n' ||
+      coalesce(nullif(new.description, ''), 'A new project.') ||
+      E'\n\nThis project lives in PostgreSQL. Editing and saving files arrive in a later phase.\n'
+  );
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_project_created on public.projects;
+create trigger on_project_created
+  after insert on public.projects
+  for each row execute function public.handle_new_project();
+
+drop trigger if exists profiles_set_updated_at on public.profiles;
+create trigger profiles_set_updated_at
+  before update on public.profiles
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists projects_set_updated_at on public.projects;
+create trigger projects_set_updated_at
+  before update on public.projects
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists project_files_set_updated_at on public.project_files;
+create trigger project_files_set_updated_at
+  before update on public.project_files
+  for each row execute function public.set_updated_at();
+
+-- =========================================================
+-- Access helpers (SECURITY DEFINER, so policies can use them
+-- without recursive RLS checks)
+-- =========================================================
+
+create or replace function public.is_project_member(p_project_id uuid, p_user_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.project_members
+    where project_id = p_project_id and user_id = p_user_id
+  );
+$$;
+
+create or replace function public.project_role(p_project_id uuid, p_user_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select role from public.project_members
+  where project_id = p_project_id and user_id = p_user_id;
+$$;
+
+create or replace function public.shares_project_with(p_other uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1
+    from public.project_members mine
+    join public.project_members theirs on theirs.project_id = mine.project_id
+    where mine.user_id = auth.uid() and theirs.user_id = p_other
+  );
+$$;
+
+create or replace function public.is_team_member(p_team_id uuid, p_user_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.team_members
+    where team_id = p_team_id and user_id = p_user_id
+  );
+$$;
+
+create or replace function public.team_role(p_team_id uuid, p_user_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select role from public.team_members
+  where team_id = p_team_id and user_id = p_user_id;
+$$;
+
+create or replace function public.shares_team_with(p_other uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1
+    from public.team_members mine
+    join public.team_members theirs on theirs.team_id = mine.team_id
+    where mine.user_id = auth.uid() and theirs.user_id = p_other
+  );
+$$;
+
+-- =========================================================
+-- Row Level Security
+-- =========================================================
+
+alter table public.profiles enable row level security;
+alter table public.projects enable row level security;
+alter table public.project_members enable row level security;
+alter table public.project_files enable row level security;
+alter table public.project_invitations enable row level security;
+alter table public.teams enable row level security;
+alter table public.team_members enable row level security;
+alter table public.team_invitations enable row level security;
+alter table public.project_tasks enable row level security;
+
+-- Remove every older policy on these tables first. This clears any policy
+-- left over from an earlier run that could block inserts or reads.
+do $$
+declare
+  pol record;
+begin
+  for pol in
+    select policyname, tablename
+      from pg_policies
+     where schemaname = 'public'
+       and tablename in ('profiles', 'projects', 'project_members', 'project_files', 'project_invitations',
+                         'teams', 'team_members', 'team_invitations', 'project_tasks')
+  loop
+    execute format('drop policy if exists %I on public.%I', pol.policyname, pol.tablename);
+  end loop;
+end;
+$$;
+
+-- profiles
+drop policy if exists "profiles_select_self_or_collaborator" on public.profiles;
+create policy "profiles_select_self_or_collaborator"
+  on public.profiles for select to authenticated
+  using (id = auth.uid() or public.shares_project_with(id) or public.shares_team_with(id));
+
+-- A user can edit only their own profile. Finishing onboarding changes
+-- onboarding_completed from false to true. After that it stays true, so the
+-- client cannot quietly put an account back into onboarding.
+drop policy if exists "profiles_update_self" on public.profiles;
+create policy "profiles_update_self"
+  on public.profiles for update to authenticated
+  using (id = auth.uid())
+  with check (
+    id = auth.uid()
+    and (
+      onboarding_completed = (select p.onboarding_completed from public.profiles p where p.id = auth.uid())
+      or onboarding_completed
+    )
+  );
+
+-- Profile rows are created only by the sign-up trigger. No client insert policy.
+
+-- projects
+drop policy if exists "projects_select_member" on public.projects;
+create policy "projects_select_member"
+  on public.projects for select to authenticated
+  using (public.is_project_member(id, auth.uid()));
+
+drop policy if exists "projects_insert_own" on public.projects;
+create policy "projects_insert_own"
+  on public.projects for insert to authenticated
+  with check (owner_id = auth.uid());
+
+drop policy if exists "projects_update_admin" on public.projects;
+create policy "projects_update_admin"
+  on public.projects for update to authenticated
+  using (public.project_role(id, auth.uid()) in ('owner', 'admin'))
+  with check (public.project_role(id, auth.uid()) in ('owner', 'admin'));
+
+drop policy if exists "projects_delete_owner" on public.projects;
+create policy "projects_delete_owner"
+  on public.projects for delete to authenticated
+  using (public.project_role(id, auth.uid()) = 'owner');
+
+-- project_members: readable by members. Rows are added only by triggers and
+-- the invitation function, so membership cannot be granted from the client.
+drop policy if exists "project_members_select_member" on public.project_members;
+create policy "project_members_select_member"
+  on public.project_members for select to authenticated
+  using (public.is_project_member(project_id, auth.uid()));
+
+-- project_files: readable by members. There is no editor yet, so the client
+-- has no write policy.
+drop policy if exists "project_files_select_member" on public.project_files;
+create policy "project_files_select_member"
+  on public.project_files for select to authenticated
+  using (public.is_project_member(project_id, auth.uid()));
+
+-- project_invitations: managed by project owners and admins. Invitees read
+-- through the invitation functions below, never by listing this table.
+drop policy if exists "project_invitations_admin_select" on public.project_invitations;
+create policy "project_invitations_admin_select"
+  on public.project_invitations for select to authenticated
+  using (public.project_role(project_id, auth.uid()) in ('owner', 'admin'));
+
+drop policy if exists "project_invitations_admin_insert" on public.project_invitations;
+create policy "project_invitations_admin_insert"
+  on public.project_invitations for insert to authenticated
+  with check (
+    public.project_role(project_id, auth.uid()) in ('owner', 'admin')
+    and created_by = auth.uid()
+  );
+
+drop policy if exists "project_invitations_admin_update" on public.project_invitations;
+create policy "project_invitations_admin_update"
+  on public.project_invitations for update to authenticated
+  using (public.project_role(project_id, auth.uid()) in ('owner', 'admin'))
+  with check (public.project_role(project_id, auth.uid()) in ('owner', 'admin'));
+
+-- teams: readable by team members. All changes go through the functions
+-- below, so there is no client write policy.
+drop policy if exists "teams_select_member" on public.teams;
+create policy "teams_select_member"
+  on public.teams for select to authenticated
+  using (public.is_team_member(id, auth.uid()));
+
+drop policy if exists "team_members_select_member" on public.team_members;
+create policy "team_members_select_member"
+  on public.team_members for select to authenticated
+  using (public.is_team_member(team_id, auth.uid()));
+
+drop policy if exists "team_invitations_owner_select" on public.team_invitations;
+create policy "team_invitations_owner_select"
+  on public.team_invitations for select to authenticated
+  using (public.team_role(team_id, auth.uid()) = 'owner');
+
+-- project_tasks: readable by project members. There are no client write
+-- policies; create, update and delete go through the task functions below.
+drop policy if exists "project_tasks_select_member" on public.project_tasks;
+create policy "project_tasks_select_member"
+  on public.project_tasks for select to authenticated
+  using (public.is_project_member(project_id, auth.uid()));
+
+-- =========================================================
+-- Project creation function
+-- =========================================================
+-- Creates a project for the signed-in user and makes them its owner. It runs
+-- as the table owner, so the insert does not depend on a policy that reads the
+-- membership row created by the trigger. The owner id always comes from the
+-- signed-in session, never from the browser.
+create or replace function public.create_project(p_name text, p_description text default '')
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_name text := trim(coalesce(p_name, ''));
+  v_desc text := trim(coalesce(p_description, ''));
+  new_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  if char_length(v_name) < 2 or char_length(v_name) > 48 or char_length(v_desc) > 240 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  insert into public.projects (owner_id, name, description)
+  values (uid, v_name, v_desc)
+  returning id into new_id;
+
+  -- The trigger on_project_created normally adds these rows. Insert them here
+  -- too, so creation still works if the trigger is missing.
+  insert into public.project_members (project_id, user_id, role)
+  values (new_id, uid, 'owner')
+  on conflict (project_id, user_id) do nothing;
+
+  insert into public.project_files (project_id, path, language, content)
+  values (
+    new_id,
+    'README.md',
+    'Markdown',
+    '# ' || v_name || E'\n\n' ||
+      coalesce(nullif(v_desc, ''), 'A new project.') ||
+      E'\n\nThis project lives in PostgreSQL. Editing and saving files arrive in a later phase.\n'
+  )
+  on conflict (project_id, path) do nothing;
+
+  return jsonb_build_object('status', 'ok', 'project_id', new_id);
+end;
+$$;
+
+-- =========================================================
+-- Project update function
+-- =========================================================
+-- Renames a project or changes its description. Only the owner or an admin
+-- of the project may do this. The check runs here, not in the browser.
+create or replace function public.update_project(p_project_id uuid, p_name text, p_description text default '')
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_name text := trim(coalesce(p_name, ''));
+  v_desc text := trim(coalesce(p_description, ''));
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  v_role := public.project_role(p_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if char_length(v_name) < 2 or char_length(v_name) > 48 or char_length(v_desc) > 240 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  update public.projects
+     set name = v_name, description = v_desc
+   where id = p_project_id;
+
+  return jsonb_build_object('status', 'ok', 'project_id', p_project_id);
+end;
+$$;
+
+-- =========================================================
+-- Invitation functions (called from the frontend with the token only)
+-- =========================================================
+
+-- Check an invitation without accepting it. Reveals only the project name
+-- and a status, never the full invitation row.
+create or replace function public.get_project_invitation(p_token uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  inv record;
+begin
+  select pi.*, p.name as project_name
+    into inv
+    from public.project_invitations pi
+    join public.projects p on p.id = pi.project_id
+   where pi.token = p_token;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if auth.uid() is not null
+     and public.is_project_member(inv.project_id, auth.uid()) then
+    return jsonb_build_object('status', 'member', 'project_id', inv.project_id, 'project_name', inv.project_name);
+  end if;
+
+  if inv.revoked_at is not null then
+    return jsonb_build_object('status', 'revoked');
+  end if;
+
+  if inv.expires_at < now() then
+    return jsonb_build_object('status', 'expired');
+  end if;
+
+  if inv.accepted_at is not null then
+    return jsonb_build_object('status', 'used');
+  end if;
+
+  return jsonb_build_object(
+    'status', 'valid',
+    'project_name', inv.project_name,
+    'requires_email', inv.email is not null
+  );
+end;
+$$;
+
+-- Accept an invitation for the signed-in user. Every rule is checked here,
+-- not in the browser: sign-in, expiry, revocation, reuse, email match.
+create or replace function public.accept_project_invitation(p_token uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  inv record;
+  uid uuid := auth.uid();
+  user_email text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select pi.*, p.name as project_name
+    into inv
+    from public.project_invitations pi
+    join public.projects p on p.id = pi.project_id
+   where pi.token = p_token
+   for update of pi;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if public.is_project_member(inv.project_id, uid) then
+    return jsonb_build_object('status', 'already_member', 'project_id', inv.project_id, 'project_name', inv.project_name);
+  end if;
+
+  if inv.revoked_at is not null then
+    return jsonb_build_object('status', 'revoked');
+  end if;
+
+  if inv.expires_at < now() then
+    return jsonb_build_object('status', 'expired');
+  end if;
+
+  if inv.accepted_at is not null then
+    return jsonb_build_object('status', 'used');
+  end if;
+
+  if inv.email is not null then
+    select email into user_email from auth.users where id = uid;
+    if user_email is null or lower(user_email) <> lower(inv.email) then
+      return jsonb_build_object('status', 'email_mismatch', 'email', inv.email);
+    end if;
+  end if;
+
+  insert into public.project_members (project_id, user_id, role)
+  values (inv.project_id, uid, inv.role)
+  on conflict (project_id, user_id) do nothing;
+
+  update public.project_invitations
+     set accepted_at = now(), accepted_by = uid
+   where id = inv.id;
+
+  return jsonb_build_object('status', 'accepted', 'project_id', inv.project_id, 'project_name', inv.project_name);
+end;
+$$;
+
+-- =========================================================
+-- Phase 4: Team functions
+-- =========================================================
+
+drop trigger if exists teams_set_updated_at on public.teams;
+create trigger teams_set_updated_at
+  before update on public.teams
+  for each row execute function public.set_updated_at();
+
+-- Create a team. The signed-in user becomes the team owner.
+create or replace function public.create_team(p_name text, p_description text default '')
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_name text := trim(coalesce(p_name, ''));
+  v_desc text := trim(coalesce(p_description, ''));
+  new_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  if char_length(v_name) < 2 or char_length(v_name) > 60 or char_length(v_desc) > 240 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  insert into public.teams (owner_id, name, description)
+  values (uid, v_name, v_desc)
+  returning id into new_id;
+
+  insert into public.team_members (team_id, user_id, role)
+  values (new_id, uid, 'owner')
+  on conflict (team_id, user_id) do nothing;
+
+  return jsonb_build_object('status', 'ok', 'team_id', new_id);
+end;
+$$;
+
+-- Change team name and description. Team owner only.
+create or replace function public.update_team(p_team_id uuid, p_name text, p_description text default '')
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_name text := trim(coalesce(p_name, ''));
+  v_desc text := trim(coalesce(p_description, ''));
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  if public.team_role(p_team_id, uid) is distinct from 'owner' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if char_length(v_name) < 2 or char_length(v_name) > 60 or char_length(v_desc) > 240 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  update public.teams
+     set name = v_name, description = v_desc
+   where id = p_team_id;
+
+  return jsonb_build_object('status', 'ok', 'team_id', p_team_id);
+end;
+$$;
+
+-- Create an invitation link. Team owner only. The email limit is optional.
+create or replace function public.create_team_invitation(p_team_id uuid, p_email text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_email text := nullif(lower(trim(coalesce(p_email, ''))), '');
+  inv_id uuid;
+  inv_token uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  if public.team_role(p_team_id, uid) is distinct from 'owner' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if v_email is not null and v_email !~ '^[^\s@]+@[^\s@]+\.[^\s@]{2,}$' then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  insert into public.team_invitations (team_id, email, created_by)
+  values (p_team_id, v_email, uid)
+  returning id, token into inv_id, inv_token;
+
+  return jsonb_build_object('status', 'ok', 'invitation_id', inv_id, 'token', inv_token);
+end;
+$$;
+
+-- Revoke an open invitation. Team owner only.
+create or replace function public.revoke_team_invitation(p_invitation_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  inv record;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select * into inv from public.team_invitations where id = p_invitation_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if public.team_role(inv.team_id, uid) is distinct from 'owner' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  update public.team_invitations
+     set revoked_at = now()
+   where id = p_invitation_id and revoked_at is null and accepted_at is null and declined_at is null;
+
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- Remove a member from a team. Team owner only, and the owner cannot be
+-- removed. Project membership is separate and is not changed here.
+create or replace function public.remove_team_member(p_team_id uuid, p_user_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  if public.team_role(p_team_id, uid) is distinct from 'owner' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if p_user_id = uid then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  delete from public.team_members
+   where team_id = p_team_id and user_id = p_user_id and role <> 'owner';
+
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- Check a team invitation without accepting it. The browser sends only the token.
+create or replace function public.get_team_invitation(p_token uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  inv record;
+begin
+  select ti.*, t.name as team_name
+    into inv
+    from public.team_invitations ti
+    join public.teams t on t.id = ti.team_id
+   where ti.token = p_token;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if auth.uid() is not null and public.is_team_member(inv.team_id, auth.uid()) then
+    return jsonb_build_object('status', 'member', 'team_id', inv.team_id, 'team_name', inv.team_name);
+  end if;
+
+  if inv.revoked_at is not null then
+    return jsonb_build_object('status', 'revoked');
+  end if;
+
+  if inv.declined_at is not null then
+    return jsonb_build_object('status', 'declined');
+  end if;
+
+  if inv.expires_at < now() then
+    return jsonb_build_object('status', 'expired');
+  end if;
+
+  if inv.accepted_at is not null then
+    return jsonb_build_object('status', 'used');
+  end if;
+
+  return jsonb_build_object(
+    'status', 'valid',
+    'team_name', inv.team_name,
+    'requires_email', inv.email is not null
+  );
+end;
+$$;
+
+-- Accept a team invitation for the signed-in user. Every rule is checked here:
+-- sign-in, revocation, decline, expiry, reuse and the optional email match.
+create or replace function public.accept_team_invitation(p_token uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  inv record;
+  uid uuid := auth.uid();
+  user_email text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select ti.*, t.name as team_name
+    into inv
+    from public.team_invitations ti
+    join public.teams t on t.id = ti.team_id
+   where ti.token = p_token
+   for update of ti;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if public.is_team_member(inv.team_id, uid) then
+    return jsonb_build_object('status', 'already_member', 'team_id', inv.team_id, 'team_name', inv.team_name);
+  end if;
+
+  if inv.revoked_at is not null then
+    return jsonb_build_object('status', 'revoked');
+  end if;
+
+  if inv.declined_at is not null then
+    return jsonb_build_object('status', 'declined');
+  end if;
+
+  if inv.expires_at < now() then
+    return jsonb_build_object('status', 'expired');
+  end if;
+
+  if inv.accepted_at is not null then
+    return jsonb_build_object('status', 'used');
+  end if;
+
+  if inv.email is not null then
+    select email into user_email from auth.users where id = uid;
+    if user_email is null or lower(user_email) <> lower(inv.email) then
+      return jsonb_build_object('status', 'email_mismatch', 'email', inv.email);
+    end if;
+  end if;
+
+  insert into public.team_members (team_id, user_id, role)
+  values (inv.team_id, uid, 'member')
+  on conflict (team_id, user_id) do nothing;
+
+  update public.team_invitations
+     set accepted_at = now(), accepted_by = uid
+   where id = inv.id;
+
+  return jsonb_build_object('status', 'accepted', 'team_id', inv.team_id, 'team_name', inv.team_name);
+end;
+$$;
+
+-- Reject a team invitation. Signed-in user only.
+create or replace function public.decline_team_invitation(p_token uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  inv record;
+  uid uuid := auth.uid();
+  user_email text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select ti.*, t.name as team_name
+    into inv
+    from public.team_invitations ti
+    join public.teams t on t.id = ti.team_id
+   where ti.token = p_token
+   for update of ti;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if inv.revoked_at is not null then
+    return jsonb_build_object('status', 'revoked');
+  end if;
+
+  if inv.declined_at is not null then
+    return jsonb_build_object('status', 'declined');
+  end if;
+
+  if inv.expires_at < now() then
+    return jsonb_build_object('status', 'expired');
+  end if;
+
+  if inv.accepted_at is not null then
+    return jsonb_build_object('status', 'used');
+  end if;
+
+  if inv.email is not null then
+    select email into user_email from auth.users where id = uid;
+    if user_email is null or lower(user_email) <> lower(inv.email) then
+      return jsonb_build_object('status', 'email_mismatch', 'email', inv.email);
+    end if;
+  end if;
+
+  update public.team_invitations
+     set declined_at = now()
+   where id = inv.id;
+
+  return jsonb_build_object('status', 'declined', 'team_name', inv.team_name);
+end;
+$$;
+
+-- Put a project in a team, or make it personal again (p_team_id null).
+-- Project owner only, and only to a team the owner belongs to. Ownership,
+-- members and files are not changed. No team member gets project access.
+create or replace function public.set_project_team(p_project_id uuid, p_team_id uuid default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  owner uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select owner_id into owner from public.projects where id = p_project_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if owner <> uid then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if p_team_id is not null and not public.is_team_member(p_team_id, uid) then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  update public.projects set team_id = p_team_id where id = p_project_id;
+
+  return jsonb_build_object('status', 'ok', 'project_id', p_project_id, 'team_id', p_team_id);
+end;
+$$;
+
+-- =========================================================
+-- Phase 5: Task functions
+-- =========================================================
+
+drop trigger if exists project_tasks_set_updated_at on public.project_tasks;
+create trigger project_tasks_set_updated_at
+  before update on public.project_tasks
+  for each row execute function public.set_updated_at();
+
+-- Create a task. Project owner, admin or member only. The assignee, when given,
+-- must be a member of the same project.
+create or replace function public.create_task(
+  p_project_id uuid,
+  p_title text,
+  p_description text default '',
+  p_status text default 'todo',
+  p_priority text default 'medium',
+  p_assignee_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_title text := trim(coalesce(p_title, ''));
+  v_desc text := coalesce(p_description, '');
+  v_role text;
+  new_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  v_role := public.project_role(p_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if char_length(v_title) < 1 or char_length(v_title) > 120 or char_length(v_desc) > 2000 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  if p_status not in ('todo', 'in_progress', 'done') or p_priority not in ('low', 'medium', 'high') then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  if p_assignee_id is not null and not public.is_project_member(p_project_id, p_assignee_id) then
+    return jsonb_build_object('status', 'invalid_assignee');
+  end if;
+
+  insert into public.project_tasks (project_id, title, description, status, priority, assignee_id, created_by)
+  values (p_project_id, v_title, v_desc, p_status, p_priority, p_assignee_id, uid)
+  returning id into new_id;
+
+  return jsonb_build_object('status', 'ok', 'task_id', new_id);
+end;
+$$;
+
+-- Change a task. Project owner, admin or member only.
+create or replace function public.update_task(
+  p_task_id uuid,
+  p_title text,
+  p_description text default '',
+  p_status text default 'todo',
+  p_priority text default 'medium',
+  p_assignee_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_title text := trim(coalesce(p_title, ''));
+  v_desc text := coalesce(p_description, '');
+  v_project_id uuid;
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select project_id into v_project_id from public.project_tasks where id = p_task_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if char_length(v_title) < 1 or char_length(v_title) > 120 or char_length(v_desc) > 2000 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  if p_status not in ('todo', 'in_progress', 'done') or p_priority not in ('low', 'medium', 'high') then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  if p_assignee_id is not null and not public.is_project_member(v_project_id, p_assignee_id) then
+    return jsonb_build_object('status', 'invalid_assignee');
+  end if;
+
+  update public.project_tasks
+     set title = v_title,
+         description = v_desc,
+         status = p_status,
+         priority = p_priority,
+         assignee_id = p_assignee_id
+   where id = p_task_id;
+
+  return jsonb_build_object('status', 'ok', 'task_id', p_task_id);
+end;
+$$;
+
+-- Change only the status of a task. Project owner, admin or member only.
+create or replace function public.set_task_status(p_task_id uuid, p_status text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_project_id uuid;
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select project_id into v_project_id from public.project_tasks where id = p_task_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if p_status is null or p_status not in ('todo', 'in_progress', 'done') then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  update public.project_tasks set status = p_status where id = p_task_id;
+
+  return jsonb_build_object('status', 'ok', 'task_id', p_task_id);
+end;
+$$;
+
+-- Delete a task. Project owner, admin or member only.
+create or replace function public.delete_task(p_task_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_project_id uuid;
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select project_id into v_project_id from public.project_tasks where id = p_task_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  delete from public.project_tasks where id = p_task_id;
+
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- =========================================================
+-- Table privileges
+-- =========================================================
+-- Row Level Security decides which rows a user may read or change.
+-- These grants let the signed-in role reach the tables at all.
+-- The public (anon) role gets no table access: invitations use the two
+-- functions below instead.
+
+grant usage on schema public to anon, authenticated;
+
+grant select, insert, update, delete
+  on table public.profiles,
+           public.projects,
+           public.project_members,
+           public.project_files,
+           public.project_invitations,
+           public.teams,
+           public.team_members,
+           public.team_invitations,
+           public.project_tasks
+  to authenticated;
+
+-- Phase 6 hardening: a project is created by create_project and renamed by
+-- update_project. A direct table write could change owner_id or team_id and
+-- skip the owner-only and team-membership checks, so the client may only
+-- rename or re-describe a project directly. Delete stays owner-only by RLS.
+revoke insert, update on table public.projects from authenticated;
+grant update (name, description) on table public.projects to authenticated;
+
+-- =========================================================
+-- Function permissions
+-- =========================================================
+
+revoke all on function public.get_project_invitation(uuid) from public;
+revoke all on function public.accept_project_invitation(uuid) from public;
+revoke all on function public.create_project(text, text) from public;
+revoke all on function public.update_project(uuid, text, text) from public;
+grant execute on function public.get_project_invitation(uuid) to anon, authenticated;
+grant execute on function public.accept_project_invitation(uuid) to authenticated;
+grant execute on function public.create_project(text, text) to authenticated;
+grant execute on function public.update_project(uuid, text, text) to authenticated;
+
+revoke all on function public.create_team(text, text) from public;
+revoke all on function public.update_team(uuid, text, text) from public;
+revoke all on function public.create_team_invitation(uuid, text) from public;
+revoke all on function public.revoke_team_invitation(uuid) from public;
+revoke all on function public.remove_team_member(uuid, uuid) from public;
+revoke all on function public.get_team_invitation(uuid) from public;
+revoke all on function public.accept_team_invitation(uuid) from public;
+revoke all on function public.decline_team_invitation(uuid) from public;
+revoke all on function public.set_project_team(uuid, uuid) from public;
+grant execute on function public.create_team(text, text) to authenticated;
+grant execute on function public.update_team(uuid, text, text) to authenticated;
+grant execute on function public.create_team_invitation(uuid, text) to authenticated;
+grant execute on function public.revoke_team_invitation(uuid) to authenticated;
+grant execute on function public.remove_team_member(uuid, uuid) to authenticated;
+grant execute on function public.get_team_invitation(uuid) to anon, authenticated;
+grant execute on function public.accept_team_invitation(uuid) to authenticated;
+grant execute on function public.decline_team_invitation(uuid) to authenticated;
+grant execute on function public.set_project_team(uuid, uuid) to authenticated;
+
+revoke all on function public.create_task(uuid, text, text, text, text, uuid) from public;
+revoke all on function public.update_task(uuid, text, text, text, text, uuid) from public;
+revoke all on function public.set_task_status(uuid, text) from public;
+revoke all on function public.delete_task(uuid) from public;
+grant execute on function public.create_task(uuid, text, text, text, text, uuid) to authenticated;
+grant execute on function public.update_task(uuid, text, text, text, text, uuid) to authenticated;
+grant execute on function public.set_task_status(uuid, text) to authenticated;
+grant execute on function public.delete_task(uuid) to authenticated;
+
+revoke all on function public.is_project_member(uuid, uuid) from public;
+revoke all on function public.project_role(uuid, uuid) from public;
+revoke all on function public.shares_project_with(uuid) from public;
+revoke all on function public.is_team_member(uuid, uuid) from public;
+revoke all on function public.team_role(uuid, uuid) from public;
+revoke all on function public.shares_team_with(uuid) from public;
+grant execute on function public.is_project_member(uuid, uuid) to authenticated;
+grant execute on function public.project_role(uuid, uuid) to authenticated;
+grant execute on function public.shares_project_with(uuid) to authenticated;
+grant execute on function public.is_team_member(uuid, uuid) to authenticated;
+grant execute on function public.team_role(uuid, uuid) to authenticated;
+grant execute on function public.shares_team_with(uuid) to authenticated;
+
+-- Trigger functions are not callable through the API.
+revoke all on function public.handle_new_user() from public;
+revoke all on function public.handle_new_project() from public;
+revoke all on function public.set_updated_at() from public;
+
+-- Ask the API layer to reload its schema cache after this script runs.
+notify pgrst, 'reload schema';

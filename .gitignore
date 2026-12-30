@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-ssr
+*.local
+.env
+.env.*
+!.env.example
+.freebuff
+.cloud-attachments
+*.tsbuildinfo
+.DS_Store
+*.log

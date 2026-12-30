@@ -1,0 +1,153 @@
+/**
+ * Core product types.
+ *
+ * Hierarchy: Account -> Team -> Project -> Workspace.
+ * Team types are declared here so the data model is ready, but teams are
+ * not implemented in this phase. Project access comes from project_members.
+ */
+
+export type ExperienceLevel = 'beginner' | 'learning' | 'experienced';
+export type WorkMode = 'solo' | 'team';
+
+/** Project-level roles. Enforced by PostgreSQL Row Level Security. */
+export type MembershipRole = 'owner' | 'admin' | 'member' | 'viewer';
+
+export type InvitationStatus =
+  | 'valid'
+  | 'accepted'
+  | 'already_member'
+  | 'member'
+  | 'expired'
+  | 'revoked'
+  | 'used'
+  | 'email_mismatch'
+  | 'declined'
+  | 'not_found'
+  | 'unauthenticated';
+
+export interface OnboardingState {
+  completed: boolean;
+  completedAt?: string;
+  experience?: ExperienceLevel;
+  workMode?: WorkMode;
+  workspaceName?: string;
+}
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  handle: string;
+  bio: string;
+  createdAt: string;
+  updatedAt: string;
+  onboarding: OnboardingState;
+}
+
+export interface ProjectFile {
+  id: string;
+  path: string;
+  language: string;
+  content: string;
+  updatedAt: string;
+}
+
+export interface ProjectMemberInfo {
+  userId: string;
+  name: string;
+  role: MembershipRole;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  ownerId: string;
+  ownerName: string;
+  /** Present when the project belongs to a team. The project can still be personal (undefined). */
+  teamId?: string;
+  teamName?: string;
+  /** The signed-in user's role on this project. */
+  role: MembershipRole;
+  members: ProjectMemberInfo[];
+  createdAt: string;
+  updatedAt: string;
+  files: ProjectFile[];
+}
+
+export type TaskStatus = 'todo' | 'in_progress' | 'done';
+export type TaskPriority = 'low' | 'medium' | 'high';
+
+export interface ProjectTask {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  assigneeId?: string;
+  assigneeName?: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TeamRole = 'owner' | 'member';
+
+export interface TeamMemberInfo {
+  userId: string;
+  name: string;
+  role: TeamRole;
+}
+
+export interface TeamInvitationInfo {
+  id: string;
+  email: string | null;
+  createdAt: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  declinedAt: string | null;
+  revokedAt: string | null;
+  token: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  description: string;
+  ownerId: string;
+  ownerName: string;
+  /** The signed-in user's role in this team. */
+  role: TeamRole;
+  members: TeamMemberInfo[];
+  /** Open invitations. Only present for the team owner. */
+  invitations: TeamInvitationInfo[];
+  /** Projects in this team that the signed-in user can access. */
+  projects: Array<{ id: string; name: string; description: string; role: MembershipRole }>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamInvitationCheck {
+  status: InvitationStatus;
+  teamId?: string;
+  teamName?: string;
+  email?: string;
+}
+
+/** Reserved for the teams phase. Project access is explicit per project. */
+export interface ProjectMember {
+  projectId: string;
+  userId: string;
+  role: MembershipRole;
+  addedAt: string;
+}
+
+export type AsyncResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: ServiceError };
+
+export interface ServiceError {
+  code: string;
+  message: string;
+}

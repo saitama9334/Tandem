@@ -1,0 +1,65 @@
+/* Design tokens. Change values here, not in components. */
+
+:root {
+  /* Surfaces */
+  --bg: #fafaf8;
+  --surface: #ffffff;
+  --surface-2: #f5f5f2;
+  --surface-3: #ededE8;
+  --ink: #141614;
+  --ink-2: #3b413c;
+  --ink-3: #565d57;
+  --muted: #6d746e;
+  --faint: #969d97;
+  --line: #e6e7e2;
+  --line-strong: #d2d5cd;
+
+  /* Accent: deep pine */
+  --accent: #1f6b4f;
+  --accent-strong: #175540;
+  --accent-soft: #e9f2ed;
+  --accent-line: #c3dccd;
+  --accent-ink: #13402f;
+
+  /* Status */
+  --danger: #b0372b;
+  --danger-strong: #8f2a20;
+  --danger-soft: #fbedeb;
+  --danger-line: #f0c8c2;
+  --warn: #855800;
+  --warn-soft: #fbf4e3;
+  --warn-line: #ecd9ab;
+  --info: #2c5b88;
+  --info-soft: #ebf2f8;
+  --info-line: #c9dced;
+
+  /* Shape */
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+
+  /* Shadow */
+  --shadow-xs: 0 1px 2px rgba(20, 22, 20, 0.05);
+  --shadow-sm: 0 1px 2px rgba(20, 22, 20, 0.05), 0 2px 6px rgba(20, 22, 20, 0.04);
+  --shadow-md: 0 2px 4px rgba(20, 22, 20, 0.04), 0 8px 24px rgba(20, 22, 20, 0.07);
+  --shadow-lg: 0 4px 10px rgba(20, 22, 20, 0.05), 0 24px 64px rgba(20, 22, 20, 0.12);
+  --ring: 0 0 0 3px rgba(31, 107, 79, 0.22);
+
+  /* Type */
+  --font-sans: 'Inter Variable', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo,
+    Consolas, monospace;
+
+  /* Layout */
+  --sidebar-w: 252px;
+  --topbar-h: 60px;
+  --content-max: 1160px;
+  --page-max: 1240px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --speed: 160ms;
+}
