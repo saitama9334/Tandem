@@ -51,6 +51,22 @@ describe('supabase/schema.sql — Phase 8A member management', () => {
     );
   });
 
+  it('prevents an admin from inviting an admin', () => {
+    const body = functionBody('create_project_invitation');
+    // The guard sits before the insert and names the owner-only rule.
+    expect(body).toContain("if v_role = 'admin' and public.project_role(p_project_id, uid) = 'admin' then");
+    expect(body).toContain("'Only the project owner can invite someone as an admin.'");
+  });
+
+  it('reuses an invitation with the stored role, not the requested one', () => {
+    const body = functionBody('create_project_invitation');
+    expect(body).toContain("select id, token, role into inv_id, inv_token, existing_role");
+    expect(body).toContain("'role', existing_role");
+    expect(body).toContain("'reused', true");
+    // A brand-new invitation still stores the role that was requested.
+    expect(body).toContain("values (p_project_id, gen_random_uuid(), v_role, v_email, uid)");
+  });
+
   it('prevents an admin from granting the admin role', () => {
     const body = functionBody('update_project_member');
     expect(body).toContain('Only the project owner can grant the admin role.');

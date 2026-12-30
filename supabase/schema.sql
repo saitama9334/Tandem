@@ -1908,6 +1908,7 @@ declare
   uid uuid := auth.uid();
   v_email text := nullif(lower(trim(coalesce(p_email, ''))), '');
   v_role text := lower(trim(coalesce(p_role, 'member')));
+  existing_role text;
   inv_id uuid;
   inv_token uuid;
 begin
@@ -1925,6 +1926,13 @@ begin
                              'message', 'Choose a valid role: admin, member or viewer.');
   end if;
 
+  if v_role = 'admin' and public.project_role(p_project_id, uid) = 'admin' then
+    return jsonb_build_object(
+      'status', 'not_allowed',
+      'message', 'Only the project owner can invite someone as an admin.'
+    );
+  end if;
+
   if v_email is not null and v_email !~ '^[^\s@]+@[^\s@]+\.[^\s@]{2,}$' then
     return jsonb_build_object('status', 'invalid_input',
                              'message', 'Enter a valid email address, or leave it empty for a link anyone can use.');
@@ -1933,7 +1941,7 @@ begin
   -- An open invitation for the same person is not duplicated. The existing
   -- link is returned so the owner can share it again if it was lost.
   if v_email is not null then
-    select id, token into inv_id, inv_token
+    select id, token, role into inv_id, inv_token, existing_role
       from public.project_invitations
      where project_id = p_project_id
        and email = v_email
@@ -1948,7 +1956,7 @@ begin
         'invitation_id', inv_id,
         'token', inv_token,
         'reused', true,
-        'role', v_role,
+        'role', existing_role,
         'email', v_email
       );
     end if;

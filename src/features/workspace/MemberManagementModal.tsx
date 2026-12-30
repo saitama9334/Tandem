@@ -64,7 +64,12 @@ export function MemberManagementModal({
   const [inviteRole, setInviteRole] = useState<InviteRole>('member');
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
-  const [newInvite, setNewInvite] = useState<{ token: string; role: MembershipRole; email: string | null } | null>(null);
+  const [newInvite, setNewInvite] = useState<{
+    token: string;
+    role: MembershipRole;
+    email: string | null;
+    reused: boolean;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
 
   const canManage = myRole === 'owner' || myRole === 'admin';
@@ -108,7 +113,14 @@ export function MemberManagementModal({
       return;
     }
     setInviteEmail('');
-    setNewInvite({ token: result.data.token, role: inviteRole, email: email || null });
+    // Show the role the database stored, not the role that was selected in
+    // the form. Reusing an invitation keeps its original role.
+    setNewInvite({
+      token: result.data.token,
+      role: result.data.role,
+      email: email || null,
+      reused: result.data.reused,
+    });
     await load();
   }
 
@@ -407,7 +419,11 @@ export function MemberManagementModal({
               {newInvite.email
                 ? `This invitation is limited to ${newInvite.email}.`
                 : 'Any signed-in person with this link can accept it.'}{' '}
-              Role: {ROLE_LABELS[newInvite.role]}.
+              {newInvite.reused
+                ? newInvite.email
+                  ? `This link was already open for ${newInvite.email}, so it was reused and keeps its old role.`
+                  : 'This link was already open, so it was reused and keeps its old role.'
+                : `Role: ${ROLE_LABELS[newInvite.role]}.`}
             </Alert>
             <code className="mm__invite-link">{`${window.location.origin}/invite/${newInvite.token}`}</code>
             <p className="mm__note">

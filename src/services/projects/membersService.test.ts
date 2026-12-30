@@ -98,6 +98,64 @@ describe('membersService', () => {
     });
   });
 
+  it('returns the stored role and reused flag for an existing invitation', async () => {
+    rpc.mockResolvedValue({
+      data: {
+        status: 'ok',
+        invitation_id: '44444444-4444-4444-4444-444444444444',
+        token: '55555555-5555-5555-5555-555555555555',
+        role: 'viewer',
+        reused: true,
+      },
+      error: null,
+    });
+
+    const service = createSupabaseMembersService();
+    // The form asked for admin, but the database stored viewer.
+    const result = await service.invite(PROJECT_ID, 'admin', 'reader@example.com');
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.role).toBe('viewer');
+    expect(result.data.reused).toBe(true);
+  });
+
+  it('passes through the server admin-invitation message when an admin tries to invite an admin', async () => {
+    rpc.mockResolvedValue({
+      data: {
+        status: 'not_allowed',
+        message: 'Only the project owner can invite someone as an admin.',
+      },
+      error: null,
+    });
+
+    const service = createSupabaseMembersService();
+    const result = await service.invite(PROJECT_ID, 'admin');
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('not_allowed');
+    expect(result.error.message).toContain('invite someone as an admin');
+  });
+
+  it('fails when the stored role is missing from the response', async () => {
+    rpc.mockResolvedValue({
+      data: {
+        status: 'ok',
+        invitation_id: '44444444-4444-4444-4444-444444444444',
+        token: '55555555-5555-5555-5555-555555555555',
+      },
+      error: null,
+    });
+
+    const service = createSupabaseMembersService();
+    const result = await service.invite(PROJECT_ID, 'member');
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('request_failed');
+  });
+
   it('maps a server-side not_allowed response to a not_allowed error', async () => {
     rpc.mockResolvedValue({ data: { status: 'not_allowed' }, error: null });
 

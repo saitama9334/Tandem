@@ -21,7 +21,11 @@ import { isUuid, mapDataError, notConfigured, serviceFail, serviceOk, supabase }
 
 export interface ProjectMembersService {
   list(projectId: string): Promise<AsyncResult<ProjectMemberList>>;
-  invite(projectId: string, role: MembershipRole, email?: string): Promise<AsyncResult<{ id: string; token: string }>>;
+  invite(
+    projectId: string,
+    role: MembershipRole,
+    email?: string
+  ): Promise<AsyncResult<{ id: string; token: string; role: MembershipRole; reused: boolean }>>;
   revokeInvitation(projectId: string, invitationId: string): Promise<AsyncResult<null>>;
   changeRole(projectId: string, userId: string, role: MembershipRole): Promise<AsyncResult<ProjectMemberAction>>;
   removeMember(projectId: string, userId: string): Promise<AsyncResult<ProjectMemberAction>>;
@@ -35,6 +39,7 @@ export interface InvitationRpcResult {
   project_id?: string;
   user_id?: string;
   role?: MembershipRole;
+  reused?: boolean;
 }
 
 interface MemberRow {
@@ -121,14 +126,17 @@ async function loadMembers(projectId: string): Promise<AsyncResult<ProjectMember
   return serviceOk({ projectId, members, openInvitations: invitations });
 }
 
-function mapInvitationResult(data: InvitationRpcResult | null): AsyncResult<{ id: string; token: string }> {
+function mapInvitationResult(
+  data: InvitationRpcResult | null
+): AsyncResult<{ id: string; token: string; role: MembershipRole; reused: boolean }> {
   if (!data) return serviceFail('request_failed', 'The invitation could not be created. Try again.');
   const status = data.status ?? '';
   if (status === 'unauthenticated') {
     return serviceFail('session_expired', 'Your session has ended. Sign in again.');
   }
   if (status === 'not_allowed') {
-    return serviceFail('not_allowed', 'Only the project owner or an admin can invite people.');
+    const reason = data.message ?? 'Only the project owner or an admin can invite people.';
+    return serviceFail('not_allowed', reason);
   }
   if (status === 'invalid_input') {
     return serviceFail(
@@ -139,10 +147,17 @@ function mapInvitationResult(data: InvitationRpcResult | null): AsyncResult<{ id
   if (status !== 'ok') {
     return serviceFail('request_failed', 'The invitation could not be created. Try again.');
   }
-  if (!data.invitation_id || !data.token) {
+  if (!data.invitation_id || !data.token || !data.role) {
     return serviceFail('request_failed', 'The invitation could not be created. Try again.');
   }
-  return serviceOk({ id: data.invitation_id, token: data.token });
+  // The stored role is what the database accepted, never the role the
+  // browser selected. On reuse it is the role of the existing invitation.
+  return serviceOk({
+    id: data.invitation_id,
+    token: data.token,
+    role: data.role,
+    reused: data.reused === true,
+  });
 }
 
 function mapMemberAction(data: Partial<ProjectMemberAction> | null): AsyncResult<ProjectMemberAction> {
