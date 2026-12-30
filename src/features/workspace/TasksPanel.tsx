@@ -4,6 +4,7 @@ import type { MembershipRole, Project, ProjectTask, TaskPriority, TaskStatus } f
 import { taskService } from '@/services';
 import {
   Alert,
+  Avatar,
   Badge,
   Button,
   EmptyState,
@@ -45,6 +46,7 @@ const ROLE_LABELS: Record<MembershipRole, string> = {
 interface TasksPanelProps {
   project: Project;
   canEdit: boolean;
+  currentUserId?: string;
 }
 
 interface TaskFormState {
@@ -63,7 +65,7 @@ const EMPTY_FORM: TaskFormState = {
   assigneeId: '',
 };
 
-export function TasksPanel({ project, canEdit }: TasksPanelProps) {
+export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -159,6 +161,32 @@ export function TasksPanel({ project, canEdit }: TasksPanelProps) {
     setActionError(null);
     setBusyTaskId(task.id);
     const result = await taskService.setStatus(task.id, project.id, next);
+    setBusyTaskId(null);
+    if (!result.ok) {
+      setActionError(result.error.message);
+      return;
+    }
+    await load();
+  }
+
+  async function handleClaim(task: ProjectTask) {
+    if (!canEdit) return;
+    setActionError(null);
+    setBusyTaskId(task.id);
+    const result = await taskService.claim(task.id, project.id);
+    setBusyTaskId(null);
+    if (!result.ok) {
+      setActionError(result.error.message);
+      return;
+    }
+    await load();
+  }
+
+  async function handleRelease(task: ProjectTask) {
+    if (!canEdit) return;
+    setActionError(null);
+    setBusyTaskId(task.id);
+    const result = await taskService.release(task.id, project.id);
     setBusyTaskId(null);
     if (!result.ok) {
       setActionError(result.error.message);
@@ -277,9 +305,14 @@ export function TasksPanel({ project, canEdit }: TasksPanelProps) {
                 </button>
                 {task.description && <p className="tasks__desc">{task.description}</p>}
                 <div className="tasks__meta">
+                  <Avatar name={task.assigneeName ?? 'Unassigned'} size="sm" />
                   <Badge tone={PRIORITY_TONES[task.priority]}>{PRIORITY_LABELS[task.priority]} priority</Badge>
                   <span className="tasks__meta-text">
-                    {task.assigneeName ? `Assigned to ${task.assigneeName}` : 'Unassigned'}
+                    {task.assigneeId === currentUserId
+                      ? 'Assigned to you'
+                      : task.assigneeName
+                        ? `Assigned to ${task.assigneeName}`
+                        : 'Unassigned'}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className="tasks__meta-text">Updated {formatRelativeDate(task.updatedAt)}</span>
@@ -287,17 +320,42 @@ export function TasksPanel({ project, canEdit }: TasksPanelProps) {
               </div>
               <div className="tasks__side">
                 {canEdit ? (
-                  <Select
-                    label="Status"
-                    value={task.status}
-                    disabled={busyTaskId === task.id}
-                    className="tasks__status-select"
-                    onChange={(event) => void handleStatusChange(task, event.target.value as TaskStatus)}
-                  >
-                    <option value="todo">To do</option>
-                    <option value="in_progress">In progress</option>
-                    <option value="done">Completed</option>
-                  </Select>
+                  <>
+                    <Select
+                      label="Status"
+                      value={task.status}
+                      disabled={busyTaskId === task.id}
+                      className="tasks__status-select"
+                      onChange={(event) => void handleStatusChange(task, event.target.value as TaskStatus)}
+                    >
+                      <option value="todo">To do</option>
+                      <option value="in_progress">In progress</option>
+                      <option value="done">Completed</option>
+                    </Select>
+                    {task.assigneeId ? (
+                      (task.assigneeId === currentUserId || project.role === 'owner' || project.role === 'admin') && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={busyTaskId === task.id}
+                          disabled={busyTaskId === task.id}
+                          onClick={() => void handleRelease(task)}
+                        >
+                          Release
+                        </Button>
+                      )
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={busyTaskId === task.id}
+                        disabled={busyTaskId === task.id}
+                        onClick={() => void handleClaim(task)}
+                      >
+                        Claim
+                      </Button>
+                    )}
+                  </>
                 ) : (
                   <Badge tone="neutral">{STATUS_LABELS[task.status]}</Badge>
                 )}

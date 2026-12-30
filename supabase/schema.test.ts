@@ -269,3 +269,30 @@ describe('supabase/schema.sql — Phase 8B.3 task activity', () => {
     expect(schema).toContain('alter publication supabase_realtime add table public.project_activity;');
   });
 });
+
+describe('supabase/schema.sql — Phase 8C.1 task ownership', () => {
+  it('defines claim_task and release_task as security definer functions', () => {
+    for (const name of ['claim_task', 'release_task']) {
+      expect(schema).toContain(`create or replace function public.${name}(`);
+      const body = functionBody(name);
+      expect(body).toContain('security definer');
+      expect(body).toContain('auth.uid()');
+    }
+  });
+
+  it('claims only an unassigned task atomically', () => {
+    const body = functionBody('claim_task');
+    expect(body).toContain('where id = p_task_id and assignee_id is null');
+    expect(body).toContain("'already_assigned'");
+  });
+
+  it('records assignment activity after a successful claim or release', () => {
+    expect(functionBody('claim_task')).toContain("'task_updated'");
+    expect(functionBody('release_task')).toContain("'task_updated'");
+  });
+
+  it('grants claim_task and release_task to authenticated users only', () => {
+    expect(schema).toContain('grant execute on function public.claim_task(uuid) to authenticated;');
+    expect(schema).toContain('grant execute on function public.release_task(uuid) to authenticated;');
+  });
+});

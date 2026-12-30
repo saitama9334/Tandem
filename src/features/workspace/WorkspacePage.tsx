@@ -286,7 +286,7 @@ export function WorkspacePage() {
           />
         </div>
 
-        {tab === 'tasks' && <TasksPanel project={project} canEdit={project.role !== 'viewer'} />}
+        {tab === 'tasks' && <TasksPanel project={project} canEdit={project.role !== 'viewer'} currentUserId={user?.id} />}
 
         {tab === 'activity' && <ActivityPanel project={project} />}
 

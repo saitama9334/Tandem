@@ -1409,10 +1409,20 @@ begin
 
   if p_status = 'done' and v_old_status is distinct from 'done' then
     insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
-    values (v_project_id, uid, 'task_completed', 'task', p_task_id, jsonb_build_object('title', v_title, 'status', p_status));
+    values (v_project_id, uid, 'task_completed', 'task', p_task_id,
+            jsonb_build_object('title', v_title, 'status', p_status,
+                               'assignee_id', p_assignee_id,
+                               'assignee_name', (select display_name from public.profiles where id = p_assignee_id),
+                               'previous_assignee_id', v_old_assignee_id,
+                               'previous_assignee_name', (select display_name from public.profiles where id = v_old_assignee_id)));
   else
     insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
-    values (v_project_id, uid, 'task_updated', 'task', p_task_id, jsonb_build_object('title', v_title, 'status', p_status));
+    values (v_project_id, uid, 'task_updated', 'task', p_task_id,
+            jsonb_build_object('title', v_title, 'status', p_status,
+                               'assignee_id', p_assignee_id,
+                               'assignee_name', (select display_name from public.profiles where id = p_assignee_id),
+                               'previous_assignee_id', v_old_assignee_id,
+                               'previous_assignee_name', (select display_name from public.profiles where id = v_old_assignee_id)));
   end if;
 
   return jsonb_build_object('status', 'ok', 'task_id', p_task_id);
@@ -1502,6 +1512,123 @@ begin
   delete from public.project_tasks where id = p_task_id;
 
   return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- =========================================================
+-- Phase 8C.1: Task ownership and assignment
+-- =========================================================
+-- Claiming and releasing ownership are separate atomic operations so two
+-- members cannot both claim the same unassigned task.
+
+create or replace function public.claim_task(p_task_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_project_id uuid;
+  v_title text;
+  v_role text;
+  v_claimed_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select project_id, title into v_project_id, v_title
+    from public.project_tasks where id = p_task_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  update public.project_tasks
+     set assignee_id = uid
+   where id = p_task_id and assignee_id is null
+  returning id into v_claimed_id;
+
+  if v_claimed_id is null then
+    return jsonb_build_object('status', 'already_assigned');
+  end if;
+
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (v_project_id, uid, 'task_updated', 'task', p_task_id,
+          jsonb_build_object('title', v_title,
+                             'status', (select status from public.project_tasks where id = p_task_id),
+                             'assignee_id', uid,
+                             'assignee_name', (select display_name from public.profiles where id = uid),
+                             'previous_assignee_id', null,
+                             'previous_assignee_name', null,
+                             'claimed', true));
+
+  return jsonb_build_object('status', 'ok', 'task_id', p_task_id, 'assignee_id', uid);
+end;
+$$;
+
+create or replace function public.release_task(p_task_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_project_id uuid;
+  v_title text;
+  v_role text;
+  v_assignee_id uuid;
+  v_released_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select project_id, title, assignee_id into v_project_id, v_title, v_assignee_id
+    from public.project_tasks where id = p_task_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if v_assignee_id is null then
+    return jsonb_build_object('status', 'ok', 'task_id', p_task_id, 'assignee_id', null);
+  end if;
+
+  if v_assignee_id is distinct from uid and v_role not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  update public.project_tasks
+     set assignee_id = null
+   where id = p_task_id and assignee_id is not null
+  returning id into v_released_id;
+
+  if v_released_id is null then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (v_project_id, uid, 'task_updated', 'task', p_task_id,
+          jsonb_build_object('title', v_title,
+                             'status', (select status from public.project_tasks where id = p_task_id),
+                             'assignee_id', null,
+                             'assignee_name', null,
+                             'previous_assignee_id', v_assignee_id,
+                             'previous_assignee_name', (select display_name from public.profiles where id = v_assignee_id),
+                             'released', true));
+
+  return jsonb_build_object('status', 'ok', 'task_id', p_task_id, 'assignee_id', null);
 end;
 $$;
 
@@ -2112,10 +2239,14 @@ revoke all on function public.create_task(uuid, text, text, text, text, uuid) fr
 revoke all on function public.update_task(uuid, text, text, text, text, uuid) from public;
 revoke all on function public.set_task_status(uuid, text) from public;
 revoke all on function public.delete_task(uuid) from public;
+revoke all on function public.claim_task(uuid) from public;
+revoke all on function public.release_task(uuid) from public;
 grant execute on function public.create_task(uuid, text, text, text, text, uuid) to authenticated;
 grant execute on function public.update_task(uuid, text, text, text, text, uuid) to authenticated;
 grant execute on function public.set_task_status(uuid, text) to authenticated;
 grant execute on function public.delete_task(uuid) to authenticated;
+grant execute on function public.claim_task(uuid) to authenticated;
+grant execute on function public.release_task(uuid) to authenticated;
 
 revoke all on function public.is_valid_file_path(text) from public;
 revoke all on function public.file_language_for_path(text) from public;

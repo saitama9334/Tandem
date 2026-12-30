@@ -48,6 +48,9 @@ function mapTaskError(data: { status?: string } | null, fallback: string): Async
   if (status === 'invalid_assignee') {
     return serviceFail('invalid_assignee', 'Pick a person who is a member of this project.');
   }
+  if (status === 'already_assigned') {
+    return serviceFail('already_assigned', 'This task is already assigned.');
+  }
   if (status === 'invalid_input') {
     return serviceFail('invalid_input', 'Check the task title, description, status and priority.');
   }
@@ -109,6 +112,8 @@ export interface TaskService {
   create(projectId: string, input: TaskInput): Promise<AsyncResult<{ id: string }>>;
   update(taskId: string, projectId: string, input: TaskInput): Promise<AsyncResult<null>>;
   setStatus(taskId: string, projectId: string, status: TaskStatus): Promise<AsyncResult<null>>;
+  claim(taskId: string, projectId: string): Promise<AsyncResult<null>>;
+  release(taskId: string, projectId: string): Promise<AsyncResult<null>>;
   remove(taskId: string, projectId: string): Promise<AsyncResult<null>>;
 }
 
@@ -181,6 +186,38 @@ export function createSupabaseTaskService(): TaskService {
         return { ok: false, error: mapDataError(error, 'The task status could not be changed. Try again.') };
       }
       const failed = mapTaskError((data ?? {}) as { status?: string }, 'The task status could not be changed. Try again.');
+      if (failed) return failed;
+      return serviceOk(null);
+    },
+
+    async claim(taskId, projectId) {
+      if (!supabase) return notConfigured();
+      if (!isUuid(projectId)) return serviceFail('not_found', 'Project not found.');
+      const uid = await currentUserId();
+      if (!uid) return serviceFail('session_expired', 'Your session has ended. Sign in again.');
+
+      const { data, error } = await supabase.rpc('claim_task', { p_task_id: taskId });
+      if (error) {
+        if (error.code === 'PGRST202') return serviceFail('not_configured', MISSING_FUNCTIONS);
+        return { ok: false, error: mapDataError(error, 'The task could not be claimed. Try again.') };
+      }
+      const failed = mapTaskError((data ?? {}) as { status?: string }, 'The task could not be claimed. Try again.');
+      if (failed) return failed;
+      return serviceOk(null);
+    },
+
+    async release(taskId, projectId) {
+      if (!supabase) return notConfigured();
+      if (!isUuid(projectId)) return serviceFail('not_found', 'Project not found.');
+      const uid = await currentUserId();
+      if (!uid) return serviceFail('session_expired', 'Your session has ended. Sign in again.');
+
+      const { data, error } = await supabase.rpc('release_task', { p_task_id: taskId });
+      if (error) {
+        if (error.code === 'PGRST202') return serviceFail('not_configured', MISSING_FUNCTIONS);
+        return { ok: false, error: mapDataError(error, 'The task could not be released. Try again.') };
+      }
+      const failed = mapTaskError((data ?? {}) as { status?: string }, 'The task could not be released. Try again.');
       if (failed) return failed;
       return serviceOk(null);
     },
