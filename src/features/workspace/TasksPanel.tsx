@@ -4,6 +4,7 @@ import type { MembershipRole, Project, ProjectTask, TaskPriority, TaskStatus } f
 import { taskService } from '@/services';
 import {
   VIEW_LABELS,
+  scopedByView,
   viewCounts,
   selectTasks,
   type TasksView,
@@ -70,6 +71,73 @@ const EMPTY_FORM: TaskFormState = {
   priority: 'medium',
   assigneeId: '',
 };
+
+function taskViewLabel(view: TasksView): string {
+  if (view === 'recent') return 'Recently completed';
+  return VIEW_LABELS[view];
+}
+
+function renderEmptyHint({
+  tasks,
+  view,
+  filter,
+}: {
+  tasks: ProjectTask[];
+  view: TasksView;
+  filter: TaskStatus | 'all';
+}): string {
+  // Project-wide state: no tasks at all.
+  if (tasks.length === 0) {
+    return 'No tasks yet.';
+  }
+
+  const scopedBeforeFilter = scopedByView(tasks, view);
+
+  if (scopedBeforeFilter.length === 0) {
+    // Selected view has no tasks at all (before the status filter).
+    if (view === 'my') return 'No tasks assigned to you yet. Open an unassigned task to claim it.';
+    if (view === 'unassigned') return 'No unassigned tasks. Every task already has an owner.';
+    if (view === 'recent') return 'No completed tasks yet. Completed tasks will appear here.';
+    return 'No tasks match this view.';
+  }
+
+  if (filter !== 'all') {
+    // View has tasks, but the active status filter excludes them.
+    const activeFilter = filter;
+    const activeTotals = tasks.filter((task) => task.status === activeFilter).length;
+
+    if (view === 'recent') {
+      return 'No completed tasks yet. Completed tasks will appear here.';
+    }
+
+    if (view === 'my') {
+      if (activeTotals === 0) {
+        return 'No tasks with this status are assigned to you yet.';
+      }
+      return 'No tasks assigned to you have this status. Try a different status filter to see them.';
+    }
+
+    if (view === 'unassigned') {
+      if (activeTotals === 0) {
+        return 'No unassigned tasks.';
+      }
+      return 'No unassigned tasks have this status. Try a different status filter to see them.';
+    }
+
+    if (view === 'team') {
+      if (activeTotals === 0) {
+        return 'No tasks have this status yet.';
+      }
+      return 'No tasks have this status yet. Try a different status filter to see tasks with another status.';
+    }
+  }
+
+  // View has tasks and filter is all, but visible is empty because the view/scope excludes them.
+  if (view === 'my') return 'No tasks assigned to you yet. Open an unassigned task to claim it.';
+  if (view === 'unassigned') return 'No unassigned tasks. Every task already has an owner.';
+  if (view === 'recent') return 'No completed tasks yet. Completed tasks will appear here.';
+  return 'No tasks match this view.';
+}
 
 export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -245,7 +313,7 @@ export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps)
               aria-pressed={view === v}
               onClick={() => setView(v)}
             >
-              {VIEW_LABELS[v]}
+              {taskViewLabel(v)}
               <span className="tasks__count">{viewCount[v]}</span>
             </button>
           ))}
@@ -321,13 +389,7 @@ export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps)
 
       {status === 'ready' && tasks.length > 0 && visible.length === 0 && (
         <p className="ws__tree-empty">
-          {view === 'my'
-            ? 'No tasks assigned to you yet. Open an unassigned task to claim it.'
-            : view === 'unassigned'
-              ? 'No unassigned tasks. Every task already has an owner.'
-              : view === 'recent'
-                ? 'No recent activity yet. Completed and in-progress tasks will appear here.'
-                : 'No tasks match this status.'}
+          {renderEmptyHint({ tasks, view, filter })}
         </p>
       )}
 

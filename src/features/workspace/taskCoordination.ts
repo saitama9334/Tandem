@@ -9,6 +9,34 @@ export const VIEW_LABELS: Record<TasksView, string> = {
   recent: 'Recent',
 };
 
+/*
+ * VIEW_SCOPED_STATUSES describes which task statuses each view is allowed to
+ * show when the active status filter is "all". Recent is a Recently Completed
+ * view, so it is scoped to completed tasks only. Other views are not status-scoped
+ * by default, so they respect the filter only when the filter is narrower than "all".
+ */
+export const VIEW_SCOPED_STATUSES: Partial<Record<TasksView, TaskStatus[]>> = {
+  recent: ['done'],
+};
+
+/*
+ * isStatusFilterAllowedInView returns true when a selected status filter can
+ * return results in a given view. This is used to distinguish "the view has no
+ * tasks" from "the view has tasks, but the active status filter excludes them".
+ */
+export function isStatusFilterAllowedInView(
+  view: TasksView,
+  status: TaskStatus | 'all',
+): boolean {
+  if (status === 'all') {
+    return true;
+  }
+  if (view === 'recent') {
+    return status === 'done';
+  }
+  return true;
+}
+
 export interface TaskSelectionOptions {
   tasks: ProjectTask[];
   view: TasksView;
@@ -34,7 +62,7 @@ export function selectTasks({
   return scoped;
 }
 
-function scopedByView(
+export function scopedByView(
   tasks: ProjectTask[],
   view: TasksView,
   currentUserId?: string,
@@ -48,7 +76,9 @@ function scopedByView(
     return tasks.filter((task) => task.assigneeId == null);
   }
   if (view === 'recent') {
-    const sorted = [...tasks].sort((a, b) => {
+    // Recently Completed: completed tasks only.
+    const completed = tasks.filter((task) => task.status === 'done');
+    const sorted = [...completed].sort((a, b) => {
       const aTime = Date.parse(a.updatedAt);
       const bTime = Date.parse(b.updatedAt);
       const aValid = Number.isNaN(aTime) ? 0 : aTime;
@@ -69,11 +99,12 @@ export function viewCounts(
     ? tasks.filter((task) => task.assigneeId === currentUserId).length
     : 0;
   const unassigned = tasks.filter((task) => task.assigneeId == null).length;
+  const recent = tasks.filter((task) => task.status === 'done').length;
   return {
     my: assignedToMe,
     unassigned,
     team: tasks.length,
-    recent: tasks.length,
+    recent,
   };
 }
 
