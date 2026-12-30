@@ -233,7 +233,7 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
     when the workspace grows.
 13. **No environment split.** One Supabase project is used for development; create a separate
     production project and run `schema.sql` there before deploying.
-14. **No git repository and no CI yet.** See the handoff steps below.
+14. **No CI yet.** The repository is on GitHub; see "GitHub repository" below.
 15. **Workspace layout is desktop-first.** See "Responsive behavior" for what was checked.
 
 ## Responsive behavior
@@ -246,31 +246,36 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
   wrap in dialog footers; the landing header keeps only the logo and one button.
 - Tabs in the workspace scroll sideways on narrow screens.
 
-## GitHub handoff
+## GitHub repository
 
-The project is **not** a git repository yet, and no GitHub repository has been created.
+The project is on GitHub: https://github.com/saitama9334/Tandem (branch `main`).
 
-Ready to commit: everything except the ignored paths below.
-
-- `src/`, `supabase/schema.sql`, `index.html`, `package.json`, `package-lock.json`,
-  `vite.config.ts`, `tsconfig.json`, `.env.example`, `.gitignore`, `README.md`
-- Ignored: `.env.local`, `.env`, `.env.*` (except `.env.example`), `node_modules`, `dist`,
-  `.freebuff`, `.cloud-attachments`, logs, OS files.
-
-First commit:
+Clone it:
 
 ```bash
-git init
-git add .
-git status          # confirm .env.local and node_modules are NOT listed
-git commit -m "Tandem foundation: auth, projects, teams, team invites, tasks"
-git branch -M main
-git remote add origin <your-repo-url>
-git push -u origin main
+git clone https://github.com/saitama9334/Tandem.git
+cd Tandem
+npm install
 ```
 
-Before the first push, check that `.env.local` is not staged. If a key ever leaked, rotate it
-in Supabase.
+Then follow "First-time setup" above to create `.env.local` and your own Supabase project.
+
+Committed: `src/`, `supabase/schema.sql`, `index.html`, `package.json`, `package-lock.json`,
+`vite.config.ts`, `tsconfig.json`, `.env.example`, `.gitignore`, `README.md`.
+
+Ignored by git: `.env.local`, `.env`, `.env.*` (except `.env.example`), `node_modules`, `dist`,
+`.freebuff`, `.cloud-attachments`, logs, OS files.
+
+Before each commit, run `git status` and confirm that `.env.local` is not listed. If a key
+ever leaked, rotate it in Supabase.
+
+After a change:
+
+```bash
+git add .
+git commit -m "short message about the change"
+git push
+```
 
 Deployment notes: set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in the host, build with
 `npm run build`, serve `dist/` with a rewrite of all paths to `index.html`, and add the
