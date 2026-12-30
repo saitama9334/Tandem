@@ -55,4 +55,27 @@ describe('activityTimeline', () => {
     const result = dedupeActivityEvents([event('a', '2026-01-01T00:00:00Z'), event('a', '2026-01-01T00:00:00Z')]);
     expect(result).toHaveLength(1);
   });
+
+  it('counts genuinely new events for syncLatest offset updates', () => {
+    const existing = [event('old', '2026-01-01T00:00:00Z')];
+    const incoming = [event('new-1', '2026-01-02T00:00:00Z'), event('new-2', '2026-01-03T00:00:00Z')];
+    const result = mergeActivityEvents(existing, incoming);
+    expect(result.added).toHaveLength(2);
+  });
+
+  it('does not count duplicate events for offset updates', () => {
+    const existing = [event('same', '2026-01-01T00:00:00Z')];
+    const incoming = [event('same', '2026-01-01T00:00:00Z')];
+    const result = mergeActivityEvents(existing, incoming);
+    expect(result.added).toHaveLength(0);
+  });
+
+  it('counts multiple rapid incoming events correctly', () => {
+    const result = mergeActivityEvents([], [
+      event('one', '2026-01-01T00:00:01Z'),
+      event('two', '2026-01-01T00:00:02Z'),
+      event('three', '2026-01-01T00:00:03Z'),
+    ]);
+    expect(result.added).toHaveLength(3);
+  });
 });

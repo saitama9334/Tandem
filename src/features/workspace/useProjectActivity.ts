@@ -35,27 +35,38 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
   const loadedRef = useRef(false);
   const pendingSyncRef = useRef(false);
   const syncingRef = useRef(false);
+  const eventsRef = useRef<ProjectActivityEvent[]>([]);
+  const highlightedIdsRef = useRef<Set<string>>(new Set());
   const highlightTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  const updateEvents = useCallback((next: ProjectActivityEvent[]) => {
+    eventsRef.current = next;
+    setEvents(next);
+  }, []);
 
   const clearHighlightTimers = useCallback(() => {
     for (const timer of highlightTimersRef.current) clearTimeout(timer);
     highlightTimersRef.current.clear();
+    highlightedIdsRef.current.clear();
   }, []);
 
   const markNew = useCallback((ids: string[]) => {
-    if (ids.length === 0) return;
+    const newIds = ids.filter((id) => !highlightedIdsRef.current.has(id));
+    if (newIds.length === 0) return;
+    for (const id of newIds) highlightedIdsRef.current.add(id);
     setNewEventIds((previous) => {
       const next = new Set(previous);
-      for (const id of ids) next.add(id);
+      for (const id of newIds) next.add(id);
       return next;
     });
-    for (const id of ids) {
+    for (const id of newIds) {
       const timer = setTimeout(() => {
         setNewEventIds((previous) => {
           const next = new Set(previous);
           next.delete(id);
           return next;
         });
+        highlightedIdsRef.current.delete(id);
         highlightTimersRef.current.delete(timer);
       }, HIGHLIGHT_MS);
       highlightTimersRef.current.add(timer);
@@ -71,17 +82,12 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
     syncingRef.current = true;
     try {
       const result = await activityService.list(projectId, { limit: PAGE_SIZE, offset: 0 });
-      console.info('[activity] syncLatest result', result.ok ? result.data.events.length : result.error);
       if (disposedRef.current || !result.ok) return;
-      const addedCountRef = { current: 0 };
-      setEvents((previous) => {
-        const { events: merged, added } = mergeActivityEvents(previous, result.data.events);
-        addedCountRef.current = added.length;
-        if (added.length > 0) markNew(added.map((event) => event.id));
-        return merged;
-      });
-      if (addedCountRef.current > 0) {
-        setOffset((previous) => previous + addedCountRef.current);
+      const { events: merged, added } = mergeActivityEvents(eventsRef.current, result.data.events);
+      if (added.length > 0) markNew(added.map((event) => event.id));
+      updateEvents(merged);
+      if (added.length > 0) {
+        setOffset((previous) => previous + added.length);
       }
     } finally {
       syncingRef.current = false;
@@ -90,7 +96,7 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
         void syncLatest();
       }
     }
-  }, [projectId, markNew]);
+  }, [projectId, markNew, updateEvents]);
 
   const reload = useCallback(async () => {
     if (disposedRef.current) return;
@@ -100,7 +106,7 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
     const result = await activityService.list(projectId, { limit: PAGE_SIZE, offset: 0 });
     if (disposedRef.current) return;
     if (result.ok) {
-      setEvents(result.data.events);
+      updateEvents(result.data.events);
       setHasMore(result.data.hasMore);
       setOffset(result.data.events.length);
       setStatus('ready');
@@ -125,7 +131,7 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
       return;
     }
     if (result.ok) {
-      setEvents((previous) => mergeActivityEvents(previous, result.data.events).events);
+      updateEvents(mergeActivityEvents(eventsRef.current, result.data.events).events);
       setHasMore(result.data.hasMore);
       setOffset((previous) => previous + result.data.events.length);
       setError(null);
@@ -133,12 +139,15 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
       setError(result.error.message);
     }
     setLoadingMore(false);
-  }, [projectId, loadingMore, hasMore, offset]);
+  }, [projectId, loadingMore, hasMore, offset, updateEvents]);
 
   useEffect(() => {
     disposedRef.current = false;
     loadedRef.current = false;
     pendingSyncRef.current = false;
+    syncingRef.current = false;
+    eventsRef.current = [];
+    highlightedIdsRef.current.clear();
     setEvents([]);
     setOffset(0);
     setHasMore(false);
@@ -160,14 +169,12 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'project_activity', filter: `project_id=eq.${projectId}` },
-        (payload) => {
-          console.info('[activity] realtime insert received', payload);
+        () => {
           if (loadedRef.current) void syncLatest();
           else pendingSyncRef.current = true;
         },
       )
-      .subscribe((subscribeStatus, err) => {
-        console.info('[activity] realtime status', subscribeStatus, err ?? '');
+      .subscribe((subscribeStatus) => {
         if (disposedRef.current) return;
         if (subscribeStatus === 'SUBSCRIBED') {
           setConnectionStatus('live');
@@ -191,11 +198,13 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
     return () => {
       disposedRef.current = true;
       loadedRef.current = false;
+      syncingRef.current = false;
+      pendingSyncRef.current = false;
       window.removeEventListener('online', handleOnline);
       clearHighlightTimers();
       void channel.unsubscribe();
     };
-  }, [projectId, reload, syncLatest, clearHighlightTimers]);
+  }, [projectId, reload, syncLatest, clearHighlightTimers, updateEvents]);
 
   return {
     events,
