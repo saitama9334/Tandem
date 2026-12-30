@@ -1884,5 +1884,232 @@ revoke all on function public.handle_new_user() from public;
 revoke all on function public.handle_new_project() from public;
 revoke all on function public.set_updated_at() from public;
 
+-- =========================================================
+-- Phase 8A: Project member management (invite, roles, remove)
+-- =========================================================
+-- A project invitation carries the project role it grants. Only the project
+-- owner or admin may create, revoke or change membership. Every check runs
+-- inside SECURITY DEFINER functions, so the browser cannot act on a user's
+-- behalf. Accepting a link is the only way a new member is added.
+
+-- Create an invitation. Project owner or admin only. The role is chosen by
+-- the creator and stored on the row, so a client cannot ask for an owner.
+create or replace function public.create_project_invitation(
+  p_project_id uuid,
+  p_role text default 'member',
+  p_email text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_email text := nullif(lower(trim(coalesce(p_email, ''))), '');
+  v_role text := lower(trim(coalesce(p_role, 'member')));
+  inv_id uuid;
+  inv_token uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  if not public.is_project_member(p_project_id, uid)
+     or public.project_role(p_project_id, uid) not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if v_role not in ('admin', 'member', 'viewer') then
+    return jsonb_build_object('status', 'invalid_input',
+                             'message', 'Choose a valid role: admin, member or viewer.');
+  end if;
+
+  if v_email is not null and v_email !~ '^[^\s@]+@[^\s@]+\.[^\s@]{2,}$' then
+    return jsonb_build_object('status', 'invalid_input',
+                             'message', 'Enter a valid email address, or leave it empty for a link anyone can use.');
+  end if;
+
+  -- An open invitation for the same person is not duplicated. The existing
+  -- link is returned so the owner can share it again if it was lost.
+  if v_email is not null then
+    select id, token into inv_id, inv_token
+      from public.project_invitations
+     where project_id = p_project_id
+       and email = v_email
+       and accepted_at is null
+       and revoked_at is null
+       and expires_at > now()
+     order by created_at desc
+     limit 1;
+    if found then
+      return jsonb_build_object(
+        'status', 'ok',
+        'invitation_id', inv_id,
+        'token', inv_token,
+        'reused', true,
+        'role', v_role,
+        'email', v_email
+      );
+    end if;
+  end if;
+
+  insert into public.project_invitations (project_id, token, role, email, created_by)
+  values (p_project_id, gen_random_uuid(), v_role, v_email, uid)
+  returning id, token into inv_id, inv_token;
+
+  return jsonb_build_object('status', 'ok', 'invitation_id', inv_id, 'token', inv_token,
+                           'role', v_role, 'email', v_email);
+end;
+$$;
+
+-- Revoke an open invitation. Project owner or admin only.
+create or replace function public.revoke_project_invitation(p_invitation_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  inv record;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select * into inv
+   from public.project_invitations
+   where id = p_invitation_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if public.project_role(inv.project_id, uid) not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  update public.project_invitations
+     set revoked_at = now()
+   where id = p_invitation_id
+     and revoked_at is null
+     and accepted_at is null;
+
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- Change a member's role. Project owner or admin only. The project owner
+-- cannot be changed, and an admin cannot grant or change the admin role.
+create or replace function public.update_project_member(
+  p_project_id uuid,
+  p_user_id uuid,
+  p_role text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_role text := lower(trim(coalesce(p_role, '')));
+  current_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select role into current_role
+   from public.project_members
+   where project_id = p_project_id and user_id = p_user_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if public.project_role(p_project_id, uid) not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if current_role = 'owner' then
+    return jsonb_build_object('status', 'not_allowed', 'message', 'The project owner cannot be changed.');
+  end if;
+
+  if v_role not in ('admin', 'member', 'viewer') then
+    return jsonb_build_object('status', 'invalid_input',
+                             'message', 'Choose a valid role: admin, member or viewer.');
+  end if;
+
+  if public.project_role(p_project_id, uid) = 'admin' then
+    if v_role = 'admin' then
+      return jsonb_build_object('status', 'not_allowed',
+                               'message', 'Only the project owner can grant the admin role.');
+    end if;
+    if current_role = 'admin' then
+      return jsonb_build_object('status', 'not_allowed',
+                               'message', 'Only the project owner can change an admin role.');
+    end if;
+  end if;
+
+  update public.project_members
+     set role = v_role
+   where project_id = p_project_id and user_id = p_user_id;
+
+  return jsonb_build_object('status', 'ok', 'project_id', p_project_id,
+                           'user_id', p_user_id, 'role', v_role);
+end;
+$$;
+
+-- Remove a member. Project owner or admin only. The owner cannot be removed.
+-- This immediately removes access to the project row, files, tasks and the
+-- membership list through Row Level Security.
+create or replace function public.remove_project_member(p_project_id uuid, p_user_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  current_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select role into current_role
+   from public.project_members
+   where project_id = p_project_id and user_id = p_user_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if public.project_role(p_project_id, uid) not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if current_role = 'owner' then
+    return jsonb_build_object('status', 'not_allowed', 'message', 'The project owner cannot be removed.');
+  end if;
+
+  delete from public.project_members
+   where project_id = p_project_id and user_id = p_user_id and role <> 'owner';
+
+  return jsonb_build_object('status', 'ok', 'project_id', p_project_id, 'user_id', p_user_id);
+end;
+$$;
+-- =========================================================
+-- Phase 8A: member management functions are callable by signed-in users only
+-- =========================================================
+
+revoke all on function public.create_project_invitation(uuid, text, text) from public;
+revoke all on function public.revoke_project_invitation(uuid) from public;
+revoke all on function public.update_project_member(uuid, uuid, text) from public;
+revoke all on function public.remove_project_member(uuid, uuid) from public;
+grant execute on function public.create_project_invitation(uuid, text, text) to authenticated;
+grant execute on function public.revoke_project_invitation(uuid) to authenticated;
+grant execute on function public.update_project_member(uuid, uuid, text) to authenticated;
+grant execute on function public.remove_project_member(uuid, uuid) to authenticated;
+
 -- Ask the API layer to reload its schema cache after this script runs.
 notify pgrst, 'reload schema';

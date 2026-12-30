@@ -52,6 +52,8 @@ export function ProjectCard({ project, onDelete }: ProjectCardProps) {
           <FileText size={14} aria-hidden="true" />
           {fileCount} {fileCount === 1 ? 'file' : 'files'}
           <span aria-hidden="true">·</span>
+          {project.members.length} {project.members.length === 1 ? 'member' : 'members'}
+          <span aria-hidden="true">·</span>
           Updated {formatRelativeDate(project.updatedAt)}
         </span>
         <Link to={`/app/projects/${project.id}`} className="prj-card__open">

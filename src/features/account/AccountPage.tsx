@@ -170,7 +170,8 @@ export function AccountPage() {
             <h2 className="acc__h2">Teams and access</h2>
             <p className="acc__panel-text">
               Teams, team invitations and project sharing are live. Team membership does not by itself grant access
-              to a project. Each project keeps its own members, and only a project owner or admin can manage it.
+              to a project. Each project keeps its own members, and only a project owner or admin can invite
+              people, change roles or remove them from a project.
             </p>
             <Link to="/app/teams" className="acc__hint-row">
               Open teams

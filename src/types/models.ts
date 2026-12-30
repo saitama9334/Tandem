@@ -152,6 +152,41 @@ export interface ProjectMember {
   addedAt: string;
 }
 
+export interface ProjectMemberInfo {
+  userId: string;
+  name: string;
+  role: MembershipRole;
+  /** Set when the member list comes from the member-management view. */
+  addedAt?: string;
+}
+
+export interface ProjectMemberList {
+  projectId: string;
+  members: ProjectMemberInfo[];
+  /** Open invitations. Only present for the project owner or an admin. */
+  openInvitations: ProjectInvitationInfo[];
+}
+
+export interface ProjectInvitationInfo {
+  id: string;
+  email: string | null;
+  role: MembershipRole;
+  createdAt: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  /** Only the creator can see the token. It builds the invite link. */
+  token?: string;
+}
+
+export interface ProjectMemberAction {
+  projectId: string;
+  userId: string;
+  role: MembershipRole;
+  status: 'ok' | 'not_allowed' | 'not_found' | 'invalid_input' | 'unauthenticated';
+  message?: string;
+}
+
 export type AsyncResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: ServiceError };

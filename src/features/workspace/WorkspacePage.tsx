@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Eye, FolderOpen, GitPullRequest, PencilLine, UsersRound } from 'lucide-react';
+import { ArrowLeft, Eye, FolderOpen, GitPullRequest, PencilLine, UsersRound, Users } from 'lucide-react';
 import type { MembershipRole, Project, Team } from '@/types/models';
 import { projectService, teamService } from '@/services';
 import { useAuth } from '@/features/auth/AuthProvider';
@@ -9,6 +9,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { cn } from '@/lib/cn';
 import { hasErrors, validateProject, type FieldErrors } from '@/lib/validation';
 import { FilesPanel } from './FilesPanel';
+import { MemberManagementModal } from './MemberManagementModal';
 import { TasksPanel } from './TasksPanel';
 
 type TabId = 'files' | 'preview' | 'tasks' | 'review';
@@ -50,6 +51,8 @@ export function WorkspacePage() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [tab, setTab] = useState<TabId>('files');
+
+  const [membersOpen, setMembersOpen] = useState(false);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState('');
@@ -208,9 +211,18 @@ export function WorkspacePage() {
                 </Button>
               )}
               {canManage && (
-                <Button variant="secondary" iconLeft={<PencilLine size={15} aria-hidden="true" />} onClick={openEdit}>
-                  Edit details
-                </Button>
+                <>
+                  <Button
+                    variant="secondary"
+                    iconLeft={<Users size={15} aria-hidden="true" />}
+                    onClick={() => setMembersOpen(true)}
+                  >
+                    Members
+                  </Button>
+                  <Button variant="secondary" iconLeft={<PencilLine size={15} aria-hidden="true" />} onClick={openEdit}>
+                    Edit details
+                  </Button>
+                </>
               )}
             </>
           ) : undefined
@@ -293,7 +305,7 @@ export function WorkspacePage() {
           {project.folders.length} {project.folders.length === 1 ? 'folder' : 'folders'}
         </span>
         <span className="ws__statusbar-spacer" />
-        <span>{project.role === 'viewer' ? 'Read-only access' : 'Changes save to the project'}</span>
+        <span>{project.role === 'viewer' ? 'Read-only access' : project.role === 'admin' ? 'Admin access' : 'Changes save to the project'}</span>
       </footer>
 
       {isProjectOwner && (
@@ -397,6 +409,15 @@ export function WorkspacePage() {
           />
         </form>
       </Modal>
+
+      <MemberManagementModal
+        open={membersOpen}
+        projectId={project.id}
+        projectName={project.name}
+        myRole={project.role}
+        onClose={() => setMembersOpen(false)}
+        onChanged={() => setReloadKey((key) => key + 1)}
+      />
     </div>
   );
 }

@@ -1699,6 +1699,174 @@
   flex-wrap: wrap;
 }
 
+/* =========================================================
+   Project members (mm-) — Phase 8A
+   ========================================================= */
+
+.mm__body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.mm__section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mm__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mm__h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.mm__members,
+.mm__invites {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mm__member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.mm__member-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.mm__member-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mm__role-select {
+  width: auto;
+  height: 32px;
+  padding: 0 28px 0 10px;
+  font-size: 12.5px;
+}
+
+.mm__invite {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.mm__invite-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.mm__invite-text strong {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.mm__invite-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mm__invite-link {
+  display: block;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.mm__note {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.mm__empty {
+  margin: 0;
+  padding: 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.mm__skeleton {
+  height: 52px;
+  border-radius: 12px;
+  background: var(--surface-3);
+}
+
+.mm__skeleton--short {
+  height: 14px;
+  width: 55%;
+  margin: 12px 0 20px;
+}
+
+@media (max-width: 640px) {
+  .mm__member {
+    flex-wrap: wrap;
+  }
+
+  .mm__member-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .mm__invite {
+    flex-direction: column;
+  }
+}
+
 .set {
   max-width: 720px;
 }

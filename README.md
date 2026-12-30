@@ -93,8 +93,23 @@ All functions are `SECURITY DEFINER` with a fixed `search_path`, and take the ac
 `auth.uid()`, never from the browser. Expired, revoked, used, declined and wrong-email
 invitations are rejected inside the database functions and return a status the page shows.
 
-Project invitations can only be created in SQL for now (see below). Team invitations are
-created in the app.
+Project invitations are created in the app from the workspace member list (Phase 8A), so
+the owner picks the role and the app sends the token to the database. Team invitations are
+also created in the app.
+
+### Try a project invitation
+
+Open a project you own or admin, choose **Members**, then **Invite**. Choose the role
+(member, admin or viewer) and optionally an email. The app shows a link that works once.
+You can also create one in SQL as the project owner (you need at least one project first):
+
+```sql
+select public.create_project_invitation(
+  (select id from public.projects order by created_at desc limit 1),
+  'member',
+  null
+);
+```
 
 ### Try a project invitation
 
