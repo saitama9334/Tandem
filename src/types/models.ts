@@ -209,3 +209,31 @@ export interface ServiceError {
   code: string;
   message: string;
 }
+
+export type ProjectActivityEventType =
+  | 'project_created'
+  | 'member_joined'
+  | 'member_removed'
+  | 'file_created'
+  | 'file_renamed'
+  | 'file_deleted'
+  | 'file_saved'
+  | 'folder_created'
+  | 'folder_renamed'
+  | 'folder_deleted'
+  | 'task_created'
+  | 'task_updated'
+  | 'task_completed'
+  | 'task_deleted';
+
+export interface ProjectActivityEvent {
+  id: string;
+  projectId: string;
+  actorId: string | null;
+  actorName: string;
+  eventType: ProjectActivityEventType;
+  entityType?: string | null;
+  entityId?: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
