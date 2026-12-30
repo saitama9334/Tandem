@@ -5,7 +5,7 @@ import type { MembershipRole, Project, Team } from '@/types/models';
 import { projectService, teamService } from '@/services';
 import { useAuth } from '@/features/auth/AuthProvider';
 import { useProjectPresence } from './useProjectPresence';
-import type { ProjectPresenceState } from '@/types/models';
+import { PresenceBar } from './PresenceBar';
 import { Alert, Badge, Button, EmptyState, ErrorState, Input, Modal, Select, Skeleton, Textarea, buttonClassName } from '@/components/ui';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { cn } from '@/lib/cn';
@@ -43,21 +43,6 @@ const roleLabels: Record<MembershipRole, string> = {
   viewer: 'Viewer',
 };
 
-function PresenceBar({ users, loading, error }: { users: ProjectPresenceState['users']; loading: boolean; error: string | null }) {
-  if (loading) return <span className="ws__presence">Loading presence…</span>;
-  if (error) return <span className="ws__presence ws__presence-error">Presence unavailable</span>;
-  if (users.length === 0) return <span className="ws__presence">No one else here right now</span>;
-
-  const online = users.filter((user) => user.status === 'online').length;
-  const idle = users.length - online;
-
-  return (
-    <span className="ws__presence" title={users.map((user) => `${user.name}: ${user.status}`).join('\n')}>
-      <span className="ws__presence-dot" aria-hidden="true" />
-      {online} online{idle > 0 ? ` · ${idle} idle` : ''} in this project
-    </span>
-  );
-}
 
 export function WorkspacePage() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -323,7 +308,13 @@ export function WorkspacePage() {
         <span>
           {project.folders.length} {project.folders.length === 1 ? 'folder' : 'folders'}
         </span>
-        <PresenceBar users={presence.users} loading={presence.status === 'loading'} error={presence.error} />
+        <PresenceBar
+          users={presence.users}
+          status={presence.status}
+          error={presence.error}
+          currentUserId={user?.id ?? null}
+          onRetry={() => void presence.reload()}
+        />
         <span className="ws__statusbar-spacer" />
         <span>{project.role === 'viewer' ? 'Read-only access' : project.role === 'admin' ? 'Admin access' : 'Changes save to the project'}</span>
       </footer>

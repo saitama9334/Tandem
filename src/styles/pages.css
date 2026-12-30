@@ -1922,3 +1922,229 @@
     padding: 18px;
   }
 }
+
+/* =========================================================
+   Presence (member presence experience)
+   ========================================================= */
+
+.ws__presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws__presence-error {
+  color: var(--danger);
+}
+
+.ws__presence-retry {
+  margin-left: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.presence {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.presence__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: var(--radius-pill);
+  padding: 4px 10px 4px 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink-2);
+  transition: background var(--speed) var(--ease), border-color var(--speed) var(--ease);
+}
+
+.presence__trigger:hover {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+
+.presence__trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.presence__stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.presence__avatar {
+  margin-left: -6px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.presence__avatar:first-child {
+  margin-left: 0;
+}
+
+.presence__extra {
+  margin-left: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.presence__summary {
+  white-space: nowrap;
+}
+
+.presence__panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: 280px;
+  max-width: calc(100vw - 32px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  padding: 10px;
+  z-index: 40;
+  outline: none;
+}
+
+.presence__panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.presence__panel-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.presence__close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+}
+
+.presence__close:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+.presence__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.presence__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.presence__row:hover {
+  background: var(--surface-2);
+}
+
+.presence__row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.presence__name {
+  font-size: 13px;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.presence__you {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-pill);
+  padding: 1px 6px;
+  line-height: 1.4;
+}
+
+.presence__meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.presence__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.presence__dot--online {
+  background: var(--accent);
+}
+
+.presence__dot--idle {
+  background: var(--warn);
+}
+
+.presence__dot--offline {
+  background: var(--faint);
+}
+
+.presence__empty {
+  margin: 8px 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.presence__note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--faint);
+  line-height: 1.4;
+}
+
+@media (max-width: 640px) {
+  .presence__panel {
+    right: auto;
+    left: 0;
+    width: calc(100vw - 32px);
+  }
+}

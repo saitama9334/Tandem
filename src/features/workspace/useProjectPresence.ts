@@ -15,7 +15,7 @@ const STALE_PRUNE_MS = 90 * 1000;
  * authoritative list (with names and the 90 second stale filter) comes from
  * `live_project_presence` via `presenceService.load`.
  *
- * Live updates: a Supabase Realtime **presence** channel per project. The client
+ * Live updates: a Supabase Realtime presence channel per project. The client
  * tracks itself and receives join/leave/sync events; each event refreshes the
  * list. This keeps the UI live without polling. If Realtime presence is not
  * available, the DB list still shows recent members and is refreshed on
@@ -23,8 +23,9 @@ const STALE_PRUNE_MS = 90 * 1000;
  *
  * Lifecycle: report online when the tab is visible, idle when hidden, clear and
  * unsubscribe on unmount or leaving the project. Multiple tabs for one user
- * report and clear the same per-user row; the last clear wins, and the 90
- * second stale rule hides a gap until the next report.
+ * share one database row; a tab counter in session storage keeps the row alive
+ * while at least one tab is open. The 90 second stale rule hides a gap until
+ * the next report.
  */
 
 export function useProjectPresence(
@@ -43,7 +44,22 @@ export function useProjectPresence(
     const result = await presenceService.load(projectId);
     if (!aliveRef.current) return;
     if (result.ok) {
-      setUsers(result.data.users);
+      setUsers((previous) => {
+        const next = result.data.users;
+        if (
+          previous.length === next.length &&
+          previous.every(
+            (user, index) =>
+              user.userId === next[index]?.userId &&
+              user.name === next[index]?.name &&
+              user.status === next[index]?.status &&
+              user.lastSeenAt === next[index]?.lastSeenAt
+          )
+        ) {
+          return previous;
+        }
+        return next;
+      });
       setStatus('ready');
       setError(null);
     } else if (result.error.code !== 'not_configured') {
@@ -56,12 +72,22 @@ export function useProjectPresence(
     aliveRef.current = true;
     if (!projectId || !userId) {
       setStatus('idle');
+      setUsers([]);
+      setError(null);
       return;
     }
 
     setStatus('loading');
     setUsers([]);
     setError(null);
+
+    const storageKey = `tandem:presence-tabs:${projectId}:${userId}`;
+    try {
+      const current = Number(sessionStorage.getItem(storageKey) ?? '0');
+      sessionStorage.setItem(storageKey, String((Number.isFinite(current) ? current : 0) + 1));
+    } catch {
+      // Session storage may be unavailable; fall back to clearing on unmount.
+    }
 
     let disposed = false;
     void (async () => {
@@ -82,11 +108,14 @@ export function useProjectPresence(
         .subscribe(async (subscribeStatus) => {
           if (disposed) return;
           if (subscribeStatus === 'SUBSCRIBED') {
+            const nextStatus: Exclude<PresenceStatus, 'offline'> = document.hidden ? 'idle' : 'online';
             try {
-              await channel.track({ status: document.hidden ? 'idle' : 'online' });
+              await presenceService.setStatus(projectId, nextStatus);
+              await channel.track({ status: nextStatus });
             } catch {
               // Retry on the next event or visibility change.
             }
+            if (!disposed) void load();
           }
         });
 
@@ -95,8 +124,9 @@ export function useProjectPresence(
 
     const report = () => {
       if (disposed) return;
-      void presenceService.setStatus(projectId, document.hidden ? 'idle' : 'online');
-      void channelRef.current?.track({ status: document.hidden ? 'idle' : 'online' }).catch(() => {});
+      const nextStatus: Exclude<PresenceStatus, 'offline'> = document.hidden ? 'idle' : 'online';
+      void presenceService.setStatus(projectId, nextStatus);
+      void channelRef.current?.track({ status: nextStatus }).catch(() => {});
     };
 
     const handleVisibility = () => {
@@ -129,7 +159,22 @@ export function useProjectPresence(
       const channel = channelRef.current;
       channelRef.current = null;
       if (channel) void channel.unsubscribe();
-      void presenceService.clear(projectId);
+
+      let shouldClear = true;
+      try {
+        const current = Number(sessionStorage.getItem(storageKey) ?? '0');
+        const next = (Number.isFinite(current) ? current : 0) - 1;
+        if (next > 0) {
+          sessionStorage.setItem(storageKey, String(next));
+          shouldClear = false;
+        } else {
+          sessionStorage.removeItem(storageKey);
+        }
+      } catch {
+        shouldClear = true;
+      }
+
+      if (shouldClear) void presenceService.clear(projectId);
     };
   }, [projectId, userId, load]);
 
@@ -138,9 +183,17 @@ export function useProjectPresence(
       if (!projectId) return;
       void presenceService.setStatus(projectId, next);
       void channelRef.current?.track({ status: next }).catch(() => {});
+      void load();
     },
-    [projectId]
+    [projectId, load]
   );
 
-  return { users, status, error, setLocalStatus, stalePruneMs: STALE_PRUNE_MS };
+  return {
+    users,
+    status,
+    error,
+    setLocalStatus,
+    reload: load,
+    stalePruneMs: STALE_PRUNE_MS,
+  };
 }
