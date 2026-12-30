@@ -423,6 +423,19 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
                         Save
                       </Button>
                     )}
+                    {canEdit && activeFile && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteBusy(false);
+                          setDeleteTarget({ kind: 'file', id: activeBuffer!.fileId, path: activeBuffer!.path });
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    )}
                   </span>
                 </div>
 

@@ -139,8 +139,9 @@ Unknown `/app/*` paths redirect to `/app`. Unknown paths show the 404 page.
 - Onboarding with skip; profile and workspace settings.
 - Projects: create, list, open, rename/describe, delete (owner only).
 - Files: browse folders, create files and folders, edit with syntax highlighting, tabs, autosave
-  and manual save (Ctrl/Cmd+S), rename and delete (files and folders), dirty/saved state,
-  save conflicts resolved by reload or overwrite, viewer read-only for viewers.
+  and manual save (Ctrl/Cmd+S), rename and delete (files and folders, including a Delete button in
+  the editor toolbar), dirty/saved state, save conflicts resolved by reload or overwrite, autosave
+  retries after a transient failure with backoff, viewer read-only for viewers.
 - Teams: create, edit, view members, create invite links (open or email-limited), copy, revoke,
   remove members. Team invites are accepted or declined at `/team-invite/:token`.
 - Project sharing: owner puts a project in one of their teams or makes it personal again.
@@ -230,9 +231,9 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
    activity feed needs a persisted events table; do not build one from guesswork.
 7. **No real-time updates.** Screens read on open or after an action. Live collaboration needs a
    presence and change channel plus conflict rules.
-8. **Tests are small.** Unit tests cover file path validation and save-state rules (20 tests).
-   Live database authorization was checked with a one-off script. Add integration tests for
-   RPCs before large changes.
+8. **Tests are small.** Unit tests cover file path validation, save-state rules and file service
+   conflict mapping (23 tests). Live database authorization was checked with a one-off script.
+   Add integration tests for RPCs before large changes.
 9. **Google sign-in depends on external setup** (provider enabled, redirect URLs). Google users
    have no password until they set one with password recovery.
 10. **Password reset email** uses Supabase's built-in sender, which is rate-limited. Connect a

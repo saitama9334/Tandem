@@ -67,6 +67,8 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
   const canEditRef = useRef(canEdit);
   const inflightRef = useRef<Record<string, Promise<boolean> | undefined>>({});
   const bypassRef = useRef(false);
+  const retryCountsRef = useRef<Record<string, number>>({});
+  const MAX_SAVE_RETRIES = 5;
   const restoringRef = useRef(false);
   const onFilesChangedRef = useRef(onFilesChanged);
 
@@ -160,6 +162,7 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
   const setContent = useCallback(
     (fileId: string, content: string) => {
       if (!canEditRef.current) return;
+      retryCountsRef.current[fileId] = 0;
       setBuffer(fileId, (buffer) => editBuffer(buffer, content));
     },
     [setBuffer],
@@ -199,6 +202,7 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
       setBuffer(fileId, () => next);
 
       if (outcome.kind === 'saved') {
+        retryCountsRef.current[fileId] = 0;
         const savedContent = started.snapshot.content;
         setFiles((prev) =>
           prev.map((file) =>
@@ -207,6 +211,8 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
               : file,
           ),
         );
+      } else if (outcome.kind === 'error') {
+        retryCountsRef.current[fileId] = (retryCountsRef.current[fileId] ?? 0) + 1;
       }
       return next.status === 'saved';
     },
@@ -227,12 +233,17 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
     [doSave],
   );
 
-  // Autosave: one timer that restarts when the set of dirty files changes.
-  const dirtyKey = useMemo(
+  // Autosave: one timer per file that needs saving. Failed saves retry with
+  // backoff a limited number of times, then stop until the user edits again.
+  const pendingKey = useMemo(
     () =>
       Object.values(buffers)
-        .filter((buffer) => buffer.status === 'dirty')
-        .map((buffer) => buffer.fileId)
+        .filter(
+          (buffer) =>
+            buffer.status === 'dirty' ||
+            (buffer.status === 'error' && (retryCountsRef.current[buffer.fileId] ?? 0) < MAX_SAVE_RETRIES),
+        )
+        .map((buffer) => `${buffer.fileId}:${retryCountsRef.current[buffer.fileId] ?? 0}`)
         .sort()
         .join(','),
     [buffers],
@@ -241,15 +252,21 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
   saveFileRef.current = saveFile;
 
   useEffect(() => {
-    if (!canEdit || !dirtyKey) return;
-    const ids = dirtyKey.split(',');
-    const timers = ids.map((id) =>
-      window.setTimeout(() => {
-        void saveFileRef.current(id);
-      }, AUTOSAVE_MS),
+    if (!canEdit || !pendingKey) return;
+    const pendingBuffers = Object.values(buffers).filter(
+      (buffer) =>
+        buffer.status === 'dirty' ||
+        (buffer.status === 'error' && (retryCountsRef.current[buffer.fileId] ?? 0) < MAX_SAVE_RETRIES),
     );
+    const timers = pendingBuffers.map((buffer) => {
+      const retries = retryCountsRef.current[buffer.fileId] ?? 0;
+      const delay = buffer.status === 'error' ? Math.min(AUTOSAVE_MS * 2 ** retries, 30000) : AUTOSAVE_MS;
+      return window.setTimeout(() => {
+        void saveFileRef.current(buffer.fileId);
+      }, delay);
+    });
     return () => timers.forEach((timer) => window.clearTimeout(timer));
-  }, [dirtyKey, canEdit]);
+  }, [pendingKey, canEdit, buffers]);
 
   // Manual save: Ctrl+S or Cmd+S anywhere in the workspace.
   useEffect(() => {

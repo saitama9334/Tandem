@@ -67,9 +67,11 @@ function mapStatus(status: string | undefined, fallback: string): AsyncResult<ne
   if (status === 'not_found') {
     return serviceFail('not_found', 'This file or folder no longer exists. Reload the workspace.');
   }
-  if (status === 'exists' || status === 'conflict') {
+  if (status === 'exists') {
     return serviceFail('conflict', 'A file or folder with this name already exists.');
   }
+  // A revision conflict is a normal save outcome, not a service failure.
+  if (status === 'conflict') return null;
   if (status === 'invalid_path') {
     return serviceFail('invalid_input', 'Check the name. Use letters, numbers, dots, dashes, underscores and / for folders.');
   }
