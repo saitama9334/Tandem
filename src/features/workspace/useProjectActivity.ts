@@ -71,6 +71,7 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
     syncingRef.current = true;
     try {
       const result = await activityService.list(projectId, { limit: PAGE_SIZE, offset: 0 });
+      console.info('[activity] syncLatest result', result.ok ? result.data.events.length : result.error);
       if (disposedRef.current || !result.ok) return;
       const addedCountRef = { current: 0 };
       setEvents((previous) => {
@@ -159,12 +160,14 @@ export function useProjectActivity(projectId: string): ProjectActivityState {
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'project_activity', filter: `project_id=eq.${projectId}` },
-        () => {
+        (payload) => {
+          console.info('[activity] realtime insert received', payload);
           if (loadedRef.current) void syncLatest();
           else pendingSyncRef.current = true;
         },
       )
-      .subscribe((subscribeStatus) => {
+      .subscribe((subscribeStatus, err) => {
+        console.info('[activity] realtime status', subscribeStatus, err ?? '');
         if (disposedRef.current) return;
         if (subscribeStatus === 'SUBSCRIBED') {
           setConnectionStatus('live');
