@@ -1557,6 +1557,7 @@ declare
   v_lang text;
   v_rev integer;
   v_ts timestamptz;
+  v_content text;
 begin
   if uid is null then
     return jsonb_build_object('status', 'unauthenticated');
@@ -1602,12 +1603,13 @@ begin
        set path = v_path, language = v_lang, revision = revision + 1
      where id = p_file_id
     returning revision, updated_at into v_rev, v_ts;
+    select content into v_content from public.project_files where id = p_file_id;
   exception when unique_violation then
     return jsonb_build_object('status', 'exists');
   end;
 
   return jsonb_build_object('status', 'ok', 'file_id', p_file_id, 'path', v_path, 'language', v_lang,
-                            'revision', v_rev, 'updated_at', v_ts, 'content', f.content);
+                            'revision', v_rev, 'updated_at', v_ts, 'content', coalesce(v_content, f.content));
 end;
 $$;
 

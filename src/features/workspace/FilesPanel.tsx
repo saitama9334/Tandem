@@ -131,6 +131,7 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
   }, [deleteTarget, api.files, api.folders]);
 
   const closeBuffer = closeTarget ? api.getBuffer(closeTarget) : null;
+  const deleteBuffer = deleteTarget?.kind === 'file' ? api.getBuffer(deleteTarget.id) : null;
 
   function openEntryDialog(dialog: EntryDialog) {
     if (dialog.mode === 'rename') {
@@ -710,9 +711,15 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
                   ? `This also deletes ${deleteInfo.files} ${deleteInfo.files === 1 ? 'file' : 'files'} inside the folder.`
                   : 'The folder is empty.'
                 : 'The file is removed from the project.'}
-              {closeBuffer && closeTarget && hasUnsavedChanges(closeBuffer)
+              {deleteBuffer && hasUnsavedChanges(deleteBuffer)
                 ? ' This file has unsaved changes in an open tab; they will be lost.'
-                : ''}
+                : deleteTarget?.kind === 'folder' && api.files.some((file) =>
+                      isSameOrInside(file.path, deleteTarget.path) &&
+                      api.getBuffer(file.id) !== null &&
+                      hasUnsavedChanges(api.getBuffer(file.id)!),
+                    )
+                  ? ' One or more files in this folder have unsaved changes in open tabs; they will be lost.'
+                  : ''}
             </Alert>
           </div>
         )}

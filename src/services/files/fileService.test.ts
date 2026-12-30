@@ -85,4 +85,70 @@ describe('fileService', () => {
       expect(result.data).toEqual({ kind: 'saved', revision: 4, updatedAt: '2026-01-02T00:00:00Z' });
     }
   });
+
+  it('maps a server revision race to a conflict outcome', async () => {
+    rpc.mockResolvedValue({
+      data: {
+        status: 'conflict',
+        current_revision: 8,
+        current_content: 'newer server text',
+        current_updated_at: '2026-01-02T00:01:00Z',
+      },
+      error: null,
+    });
+
+    const service = createSupabaseFileService();
+    const result = await service.saveFile(FILE_ID, 'my text', 3);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.kind).toBe('conflict');
+      if (result.data.kind === 'conflict') {
+        expect(result.data.currentRevision).toBe(8);
+        expect(result.data.currentContent).toBe('newer server text');
+      }
+    }
+  });
+
+  it('maps an invalid path to an invalid_input error', async () => {
+    rpc.mockResolvedValue({ data: { status: 'invalid_path' }, error: null });
+    const service = createSupabaseFileService();
+    const result = await service.createFile(PROJECT_ID, 'bad name.ts', '');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('invalid_input');
+    }
+  });
+
+  it('maps a missing file to a not_found error', async () => {
+    rpc.mockResolvedValue({ data: { status: 'not_found' }, error: null });
+    const service = createSupabaseFileService();
+    const result = await service.deleteFile(FILE_ID);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('not_found');
+    }
+  });
+
+  it('maps a viewer mutation to a not_allowed error', async () => {
+    rpc.mockResolvedValue({ data: { status: 'not_allowed' }, error: null });
+    const service = createSupabaseFileService();
+    const result = await service.renameFile(FILE_ID, 'renamed.ts');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('not_allowed');
+    }
+  });
+
+  it('returns session_expired when there is no session', async () => {
+    const spy = vi.spyOn(supabase!.auth, 'getSession').mockResolvedValueOnce({ data: { session: null }, error: null });
+    const service = createSupabaseFileService();
+    const result = await service.createFolder(PROJECT_ID, 'src');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('session_expired');
+    }
+    expect(rpc).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
 });

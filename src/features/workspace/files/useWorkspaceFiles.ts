@@ -356,7 +356,7 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
         prev
           .map((file) =>
             file.id === fileId
-              ? { ...file, path: change.path, language: change.language, revision: change.revision, updatedAt: change.updatedAt }
+              ? { ...file, path: change.path, language: change.language, content: change.content, revision: change.revision, updatedAt: change.updatedAt }
               : file,
           )
           .sort(byPath),

@@ -231,8 +231,8 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
    activity feed needs a persisted events table; do not build one from guesswork.
 7. **No real-time updates.** Screens read on open or after an action. Live collaboration needs a
    presence and change channel plus conflict rules.
-8. **Tests are small.** Unit tests cover file path validation, save-state rules and file service
-   conflict mapping (23 tests). Live database authorization was checked with a one-off script.
+8. **Tests are small.**    Unit tests cover file path validation, save-state rules and file service
+   conflict mapping (28 tests). Live database authorization was checked with a one-off script.
    Add integration tests for RPCs before large changes.
 9. **Google sign-in depends on external setup** (provider enabled, redirect URLs). Google users
    have no password until they set one with password recovery.
