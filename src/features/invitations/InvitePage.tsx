@@ -166,7 +166,7 @@ export function InvitePage() {
         <Alert tone="success" className="auth__notice" title="Invitation accepted">
           {needsOnboarding
             ? 'Next is a short workspace setup. You can skip it and open the project right away.'
-            : 'Open the project to see its files. Editing arrives in a later phase.'}
+            : 'Open the project to view and edit its files.'}
         </Alert>
         <div className="auth__preview" style={{ marginTop: 20 }}>
           <Link to={primaryTo} className={buttonClassName('primary', 'lg', 'ui-btn--block')}>

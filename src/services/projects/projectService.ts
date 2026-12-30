@@ -1,4 +1,4 @@
-import type { AsyncResult, MembershipRole, Project, ProjectFile, ProjectMemberInfo } from '@/types/models';
+import type { AsyncResult, MembershipRole, Project, ProjectFile, ProjectFolder, ProjectMemberInfo } from '@/types/models';
 import { isUuid, mapDataError, notConfigured, serviceFail, serviceOk, supabase } from '@/lib/supabase';
 
 export interface CreateProjectInput {
@@ -34,7 +34,8 @@ const PROJECT_SELECT = `
   created_at,
   updated_at,
   project_members (user_id, role),
-  project_files (id, path, language, content, updated_at)
+  project_files (id, path, language, content, revision, updated_at),
+  project_folders (id, path, created_at)
 `;
 
 interface MemberRow {
@@ -47,7 +48,14 @@ interface FileRow {
   path: string;
   language: string;
   content: string;
+  revision: number;
   updated_at: string;
+}
+
+interface FolderRow {
+  id: string;
+  path: string;
+  created_at: string;
 }
 
 interface ProjectRow {
@@ -61,6 +69,7 @@ interface ProjectRow {
   updated_at: string;
   project_members: MemberRow[] | null;
   project_files: FileRow[] | null;
+  project_folders: FolderRow[] | null;
 }
 
 async function currentUserId(): Promise<string | null> {
@@ -118,8 +127,13 @@ async function loadRows(projectId?: string): Promise<AsyncResult<Project[]>> {
         path: file.path,
         language: file.language,
         content: file.content,
+        revision: file.revision ?? 1,
         updatedAt: file.updated_at,
       }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    const folders: ProjectFolder[] = (row.project_folders ?? [])
+      .map((folder) => ({ id: folder.id, path: folder.path, createdAt: folder.created_at }))
       .sort((a, b) => a.path.localeCompare(b.path));
 
     projects.push({
@@ -135,6 +149,7 @@ async function loadRows(projectId?: string): Promise<AsyncResult<Project[]>> {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       files,
+      folders,
     });
   }
 

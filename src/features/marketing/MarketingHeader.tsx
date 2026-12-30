@@ -74,7 +74,7 @@ export function MarketingFooter() {
       </div>
       <div className="mkt-footer__base">
         <span>© {new Date().getFullYear()} Tandem.</span>
-        <span>Accounts, projects, teams, tasks and invitations are live. Editing and live collaboration are not included yet.</span>
+        <span>Accounts, projects, teams, tasks, invitations and the file editor are live. Live collaboration is not included yet.</span>
       </div>
     </footer>
   );

@@ -70,7 +70,7 @@ export function WorkspacePreview() {
           <div className="wp__code">
             <div className="wp__code-head">
               <span className="mono">src/app.js</span>
-              <span className="wp__code-tag">Read-only preview</span>
+              <span className="wp__code-tag">Editor preview</span>
             </div>
             <div className="wp__code-body mono">
               <Line n={1}>
@@ -128,12 +128,12 @@ export function WorkspacePreview() {
           <span className="wp__status-sep">·</span>
           <span>main</span>
           <span className="wp__status-spacer" />
-          <span>Read-only file viewer</span>
+          <span>Autosave on</span>
         </div>
       </div>
       <figcaption className="wp__caption">
-        An illustration of the workspace. This build includes the layout, a read-only file viewer and project
-        tasks. Editing and live collaboration are not included yet.
+        An illustration of the workspace. This build includes the layout, a file editor with folders and autosave,
+        and project tasks. Live collaboration is not included yet.
       </figcaption>
     </figure>
   );

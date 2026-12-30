@@ -4,11 +4,11 @@ Tandem is a browser-based collaborative development environment (CDE).
 Core promise: **Build together without the complexity.**
 Philosophy: **Complexity underneath. Simplicity on top.**
 
-Current state: **foundation handoff (end of Phase 6)**. Accounts, profiles, onboarding,
+Current state: **Phase 7A (file editing foundation)**. Accounts, profiles, onboarding,
 personal projects, project invitations, teams, team invitations, project sharing and project
-tasks are live and backed by Supabase. The workspace has a read-only file viewer and a task
-board. There is no file editor, live collaboration, review flow, terminal, preview or code
-execution yet.
+tasks are live and backed by Supabase. The workspace has a file editor with folders, tabs,
+syntax highlighting, autosave and manual save, plus a task board. There is no live
+collaboration, review flow, terminal, preview or code execution yet.
 
 ## Stack and dependencies
 
@@ -16,6 +16,8 @@ execution yet.
 - Plain CSS with design tokens (`src/styles/tokens.css`), no CSS framework
 - `lucide-react` icons, `@fontsource-variable` Inter and JetBrains Mono
 - `@supabase/supabase-js` (Auth + Postgres through PostgREST)
+- CodeMirror 6 (`codemirror` and language packs) for the code editor
+- Vitest for unit tests
 - Backend: Supabase (PostgreSQL 15+, Auth). The browser talks to the database with the public
   anon key; PostgreSQL Row Level Security and database functions decide what each user can do.
 
@@ -64,6 +66,7 @@ If the provider is off, the button shows a clear error saying Google sign-in is 
 npm run dev        # http://127.0.0.1:5173
 npm run build      # typecheck + production build to dist/
 npm run typecheck  # tsc --noEmit
+npm test           # run unit tests (Vitest)
 npm run preview    # serve the built dist/
 ```
 
@@ -78,7 +81,8 @@ npm run preview    # serve the built dist/
 | `profiles` | Display name, username, bio, workspace, onboarding | Self, people who share a project or team | Own row only (RLS); rows created by a sign-up trigger |
 | `projects` | Project name, description, owner, optional team | Project members | `create_project`, `update_project`, `set_project_team` functions; delete by owner (RLS) |
 | `project_members` | Project role per user (`owner`, `admin`, `member`, `viewer`) | Project members | Project trigger and `accept_project_invitation` only |
-| `project_files` | File path, language, content | Project members | Project trigger (starter README) only; no editor yet |
+| `project_files` | File path, language, content, revision | Project members | `create_file`, `save_file`, `rename_file`, `delete_file`, `rename_folder` (SECURITY DEFINER) |
+| `project_folders` | Folder paths per project | Project members | Created and removed by the file functions above |
 | `project_invitations` | Shareable project invite link, optional email, role, expiry | Project owner and admin | Owner/admin insert or update (RLS); accept through `accept_project_invitation` |
 | `teams` | Team name, description, owner | Team members | `create_team`, `update_team` |
 | `team_members` | Team role per user (`owner`, `member`) | Team members | `create_team`, `accept_team_invitation`, `remove_team_member` |
@@ -133,7 +137,10 @@ Unknown `/app/*` paths redirect to `/app`. Unknown paths show the 404 page.
 - Email/password sign-up and sign-in, Google sign-in, sign-out, session persistence and refresh,
   password recovery.
 - Onboarding with skip; profile and workspace settings.
-- Projects: create, list, open, rename/describe, delete (owner only); read-only file viewer.
+- Projects: create, list, open, rename/describe, delete (owner only).
+- Files: browse folders, create files and folders, edit with syntax highlighting, tabs, autosave
+  and manual save (Ctrl/Cmd+S), rename and delete (files and folders), dirty/saved state,
+  save conflicts resolved by reload or overwrite, viewer read-only for viewers.
 - Teams: create, edit, view members, create invite links (open or email-limited), copy, revoke,
   remove members. Team invites are accepted or declined at `/team-invite/:token`.
 - Project sharing: owner puts a project in one of their teams or makes it personal again.
@@ -145,9 +152,9 @@ Unknown `/app/*` paths redirect to `/app`. Unknown paths show the 404 page.
 
 ## Not built yet
 
-File editor and saving, version history, project member management UI, creating project
-invitations in the app, live collaboration and presence, review/approval, terminal, preview,
-code execution, AI help, activity feed, team deletion, account deletion, email change.
+Version history, project member management UI, creating project invitations in the app, live
+collaboration and presence, review/approval, terminal, preview, code execution, AI help,
+activity feed, team deletion, account deletion, email change.
 
 The "Preview" and "Review" workspace tabs and the tool list in the workspace are labelled
 **Planned** and show an explanation. They are not dead buttons that pretend to work.
@@ -171,7 +178,8 @@ src/
     dashboard/             DashboardPage
     projects/              ProjectsPage, ProjectCard, useProjects
     teams/                 TeamsPage, TeamDetailPage
-    workspace/             WorkspacePage, TasksPanel
+    workspace/             WorkspacePage, TasksPanel, FilesPanel, files/ (buffers, CodeEditor,
+                           FileTree, useWorkspaceFiles)
     account/, settings/    AccountPage, SettingsPage
   services/
     index.ts               Service registry
@@ -180,7 +188,9 @@ src/
     invitations/           Project invitation functions
     teams/                 Team and team invitation functions
     tasks/                 Task functions
-  lib/                     supabase client, validation, formatting, safe redirect paths, cn
+    files/                 File and folder functions
+  lib/                     supabase client, validation, formatting, safe redirect paths, cn,
+                           files.ts (path rules, language detection, tree helpers)
   types/models.ts          Shared domain types
 supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
 ```
@@ -220,17 +230,18 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
    activity feed needs a persisted events table; do not build one from guesswork.
 7. **No real-time updates.** Screens read on open or after an action. Live collaboration needs a
    presence and change channel plus conflict rules.
-8. **No automated tests in the repo.** The flows were tested with live database scripts during
-   development. Add unit tests for validation and integration tests for RPCs before large
-   changes.
+8. **Tests are small.** Unit tests cover file path validation and save-state rules (20 tests).
+   Live database authorization was checked with a one-off script. Add integration tests for
+   RPCs before large changes.
 9. **Google sign-in depends on external setup** (provider enabled, redirect URLs). Google users
    have no password until they set one with password recovery.
 10. **Password reset email** uses Supabase's built-in sender, which is rate-limited. Connect a
     real email sender before real use.
-11. **File storage** is a single README per project. The file editor, saving, path safety and
-    version history still need design.
-12. **Bundle size:** one JS chunk of about 655 kB (180 kB gzip). Add route-level code splitting
-    when the workspace grows.
+11. **File storage** is plain text in PostgreSQL (`project_files`), limited to 512 KB per file.
+    Version history is not implemented; each save bumps a revision number for conflict
+    detection only.
+12. **Bundle size:** the main chunk is about 691 kB and the CodeMirror chunk about 694 kB.
+    Add route-level code splitting when the workspace grows.
 13. **No environment split.** One Supabase project is used for development; create a separate
     production project and run `schema.sql` there before deploying.
 14. **No CI yet.** The repository is on GitHub; see "GitHub repository" below.
@@ -245,6 +256,30 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
   16px text so phones do not zoom on focus; dialogs fit the screen and scroll inside; buttons
   wrap in dialog footers; the landing header keeps only the logo and one button.
 - Tabs in the workspace scroll sideways on narrow screens.
+
+## Testing the file editor (Phase 7A)
+
+1. Run `npm run dev` and sign in.
+2. Open a project. The **Files** tab shows a starter `README.md`.
+3. Create a folder (for example `src/lib`) and a file inside it. The tree expands and the
+   file opens in a tab.
+4. Type in the editor. The tab shows a dot while there are unsaved changes. After about one
+   second the file saves and the dot clears.
+5. Press Ctrl+S (or Cmd+S on Mac) to save at once.
+6. Open the same file in two tabs of the same browser? Not supported; instead test conflicts
+   by editing in two browsers signed in as the same user, or by changing the row in Supabase.
+   The editor shows "This file changed elsewhere" with **Reload from server** and
+   **Keep my version**.
+7. Rename a file or folder from its row menu. Moving a folder moves every file inside it.
+8. Delete a file or folder. Deleting a folder removes its contents.
+9. Switch to the **Tasks** tab and back to **Files**: open tabs and unsaved text are kept.
+10. Close the browser tab with unsaved changes: the browser asks before leaving.
+11. Sign in as a viewer (invite with role `viewer`): the editor is read-only and create,
+    rename and delete are not available.
+12. Run `npm test` for the 20 unit tests and `npm run build` for the production build.
+
+If you changed `supabase/schema.sql`, run the whole file again in the Supabase SQL Editor.
+It is safe to re-run.
 
 ## GitHub repository
 
@@ -286,5 +321,5 @@ production URL, `/reset-password` and `/auth/callback` to Supabase Redirect URLs
 1. Security hardening: email confirmation, rate limits, project invitation UI with roles,
    tighter column grants, automated RLS tests.
 2. Real-time foundation: Supabase Realtime subscriptions and a persisted activity/events table.
-3. File editor, saving and version history.
+3. Version history and file-level review.
 4. Review flow, safe code execution, terminal, preview and AI help.

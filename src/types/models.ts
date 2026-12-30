@@ -49,7 +49,15 @@ export interface ProjectFile {
   path: string;
   language: string;
   content: string;
+  /** Increases on every save, rename or move. Used to reject stale saves. */
+  revision: number;
   updatedAt: string;
+}
+
+export interface ProjectFolder {
+  id: string;
+  path: string;
+  createdAt: string;
 }
 
 export interface ProjectMemberInfo {
@@ -73,6 +81,7 @@ export interface Project {
   createdAt: string;
   updatedAt: string;
   files: ProjectFile[];
+  folders: ProjectFolder[];
 }
 
 export type TaskStatus = 'todo' | 'in_progress' | 'done';

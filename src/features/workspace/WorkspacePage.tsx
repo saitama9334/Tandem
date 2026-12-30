@@ -1,28 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import {
-  ArrowLeft,
-  CheckSquare,
-  Eye,
-  FileText,
-  FolderOpen,
-  GitPullRequest,
-  Lock,
-  Play,
-  Sparkles,
-  SquareTerminal,
-  Users,
-  UsersRound,
-  PencilLine,
-} from 'lucide-react';
+import { ArrowLeft, Eye, FolderOpen, GitPullRequest, PencilLine, UsersRound } from 'lucide-react';
 import type { MembershipRole, Project, Team } from '@/types/models';
 import { projectService, teamService } from '@/services';
 import { useAuth } from '@/features/auth/AuthProvider';
-import { Alert, Avatar, Badge, Button, EmptyState, ErrorState, Input, Modal, Select, Skeleton, Textarea, buttonClassName } from '@/components/ui';
+import { Alert, Badge, Button, EmptyState, ErrorState, Input, Modal, Select, Skeleton, Textarea, buttonClassName } from '@/components/ui';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { cn } from '@/lib/cn';
-import { formatDate } from '@/lib/format';
 import { hasErrors, validateProject, type FieldErrors } from '@/lib/validation';
+import { FilesPanel } from './FilesPanel';
 import { TasksPanel } from './TasksPanel';
 
 type TabId = 'files' | 'preview' | 'tasks' | 'review';
@@ -47,15 +33,6 @@ const plannedPanels: Record<Exclude<TabId, 'files' | 'tasks'>, { icon: typeof Ey
   },
 };
 
-const plannedTools = [
-  { label: 'File editor', icon: PencilLine },
-  { label: 'Terminal', icon: SquareTerminal },
-  { label: 'Run & preview', icon: Play },
-  { label: 'Collaboration', icon: Users },
-  { label: 'Review & approval', icon: CheckSquare },
-  { label: 'AI help', icon: Sparkles },
-];
-
 const roleLabels: Record<MembershipRole, string> = {
   owner: 'Owner',
   admin: 'Admin',
@@ -73,7 +50,6 @@ export function WorkspacePage() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [tab, setTab] = useState<TabId>('files');
-  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState('');
@@ -95,6 +71,7 @@ export function WorkspacePage() {
 
     setStatus('loading');
     setError(null);
+    setProject(null);
     projectService.get(projectId).then((result) => {
       if (!active) return;
       if (!result.ok) {
@@ -103,7 +80,6 @@ export function WorkspacePage() {
         return;
       }
       setProject(result.data);
-      setSelectedFileId(result.data?.files[0]?.id ?? null);
       setStatus('ready');
     });
 
@@ -210,8 +186,6 @@ export function WorkspacePage() {
 
   const canManage = project.role === 'owner' || project.role === 'admin';
   const isProjectOwner = project.role === 'owner';
-  const selectedFile = project.files.find((file) => file.id === selectedFileId) ?? project.files[0] ?? null;
-  const lines = selectedFile ? selectedFile.content.replace(/\n$/, '').split('\n') : [];
   const planned = tab === 'files' || tab === 'tasks' ? null : plannedPanels[tab];
   const PlannedIcon = planned?.icon;
 
@@ -248,7 +222,7 @@ export function WorkspacePage() {
             </Badge>
             {project.teamName && <Badge tone="info">Team: {project.teamName}</Badge>}
             <Badge tone="neutral">Your role: {roleLabels[project.role]}</Badge>
-            <Badge tone="neutral">Read-only preview</Badge>
+            {project.role === 'viewer' && <Badge tone="neutral">Read-only access</Badge>}
           </>
         }
       />
@@ -282,144 +256,17 @@ export function WorkspacePage() {
         aria-labelledby={`ws-tab-${tab}`}
         tabIndex={0}
       >
-        {tab === 'files' && (
-          <div className="ws__files">
-            <div className="ws__tree">
-              <div className="ws__tree-head">
-                <span>Files</span>
-                <span className="ws__tree-count">{project.files.length}</span>
-              </div>
-              {project.files.length === 0 ? (
-                <p className="ws__tree-empty">This project has no files.</p>
-              ) : (
-                <ul className="ws__tree-list">
-                  {project.files.map((file) => (
-                    <li key={file.id}>
-                      <button
-                        type="button"
-                        className={cn('ws__file-btn', selectedFile?.id === file.id && 'is-active')}
-                        onClick={() => setSelectedFileId(file.id)}
-                        aria-current={selectedFile?.id === file.id ? 'true' : undefined}
-                      >
-                        <FileText size={15} aria-hidden="true" />
-                        <span className="ws__file-path">{file.path}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              <dl className="ws__meta">
-                <div>
-                  <dt>Owner</dt>
-                  <dd>{project.ownerId === user?.id ? `${project.ownerName} (you)` : project.ownerName}</dd>
-                </div>
-                <div>
-                  <dt>Team</dt>
-                  <dd>
-                    {project.teamName ? (
-                      <Link to={`/app/teams/${project.teamId}`} className="prj-card__link">
-                        {project.teamName}
-                      </Link>
-                    ) : (
-                      'Personal project'
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Created</dt>
-                  <dd>{formatDate(project.createdAt)}</dd>
-                </div>
-                <div>
-                  <dt>Your access</dt>
-                  <dd>{roleLabels[project.role]}</dd>
-                </div>
-              </dl>
-            </div>
-
-            <div className="ws__viewer">
-              {selectedFile ? (
-                <>
-                  <div className="ws__viewer-head">
-                    <span className="ws__viewer-path mono">{selectedFile.path}</span>
-                    <span className="ws__viewer-tags">
-                      <Badge tone="outline">{selectedFile.language}</Badge>
-                      <Badge tone="neutral">
-                        <Lock size={11} aria-hidden="true" />
-                        Read-only
-                      </Badge>
-                    </span>
-                  </div>
-                  <div className="ws__code mono" tabIndex={0} aria-label={`Contents of ${selectedFile.path}`}>
-                    {lines.map((line, index) => (
-                      <div className="ws__line" key={index}>
-                        <span className="ws__ln" aria-hidden="true">
-                          {index + 1}
-                        </span>
-                        <span className="ws__lc">{line === '' ? ' ' : line}</span>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <EmptyState
-                  compact
-                  icon={<FileText size={18} />}
-                  title="No file selected"
-                  description="This project has no files yet. The file editor arrives in a later phase."
-                />
-              )}
-            </div>
-
-            <aside className="ws__side" aria-label="Workspace tools and team">
-              <div className="ws__side-block">
-                <h2 className="ws__side-title">Tools</h2>
-                <ul className="ws__tools">
-                  {plannedTools.map((tool) => (
-                    <li key={tool.label}>
-                      <tool.icon size={15} aria-hidden="true" />
-                      <span>{tool.label}</span>
-                      <Badge tone="outline">Planned</Badge>
-                    </li>
-                  ))}
-                </ul>
-                <p className="ws__side-note">
-                  The read-only file viewer and project tasks are active in this build. Every other tool is listed
-                  so you can see where it will live.
-                </p>
-              </div>
-
-              <div className="ws__side-block">
-                <h2 className="ws__side-title">Collaborators</h2>
-                <ul className="ws__members">
-                  {project.members.map((member) => (
-                    <li key={member.userId}>
-                      <Avatar name={member.name} size="sm" />
-                      <span className="ws__member-name">
-                        {member.name}
-                        {member.userId === user?.id ? ' (you)' : ''}
-                      </span>
-                      <Badge tone="outline">{roleLabels[member.role]}</Badge>
-                    </li>
-                  ))}
-                </ul>
-                <div className="ws__collab">
-                  <span className="ws__collab-icon" aria-hidden="true">
-                    <Users size={16} />
-                  </span>
-                  <div>
-                    <p className="ws__collab-title">
-                      {project.members.length > 1 ? 'Project members can see each other' : 'Just you for now'}
-                    </p>
-                    <p className="ws__collab-text">
-                      People join this project only by accepting an invitation. The database checks every invitation.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </aside>
-          </div>
-        )}
+        {/* The files panel stays mounted so open tabs and unsaved edits survive a tab switch. */}
+        <div hidden={tab !== 'files'}>
+          <FilesPanel
+            key={project.id}
+            project={project}
+            user={user}
+            onFilesChanged={(files, folders) =>
+              setProject((prev) => (prev ? { ...prev, files, folders } : prev))
+            }
+          />
+        </div>
 
         {tab === 'tasks' && <TasksPanel project={project} canEdit={project.role !== 'viewer'} />}
 
@@ -438,11 +285,15 @@ export function WorkspacePage() {
       </section>
 
       <footer className="ws__statusbar">
-        <span>{project.files.length} {project.files.length === 1 ? 'file' : 'files'}</span>
+        <span>
+          {project.files.length} {project.files.length === 1 ? 'file' : 'files'}
+        </span>
         <span aria-hidden="true">·</span>
-        <span>Read-only file viewer</span>
+        <span>
+          {project.folders.length} {project.folders.length === 1 ? 'folder' : 'folders'}
+        </span>
         <span className="ws__statusbar-spacer" />
-        <span>Editing and saving are not available in this phase</span>
+        <span>{project.role === 'viewer' ? 'Read-only access' : 'Changes save to the project'}</span>
       </footer>
 
       {isProjectOwner && (

@@ -41,13 +41,13 @@ const available = [
   'Team invitations you create, share and revoke in the app',
   'Project tasks with status, priority and assignee',
   'Dashboard with real project state',
-  'Read-only workspace with a file viewer',
+  'Workspace with a file editor, folders and autosave',
   'Profile and workspace settings',
 ];
 
 const planned = [
   'Invite links for projects you create from the app',
-  'File editor, saving and version history',
+  'File version history and restore',
   'Live collaboration and presence',
   'Review and approval flow',
   'Safe code execution, terminal and preview',

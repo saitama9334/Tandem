@@ -17,7 +17,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { firstName } from '@/lib/format';
 
 const roadmap = [
-  'File editor and saving',
+  'File version history and restore',
   'Live collaboration and presence',
   'Review and approval',
   'Run, terminal and preview',

@@ -62,8 +62,8 @@ export function AuthLayout({ title, subtitle, children, footer }: AuthLayoutProp
             ))}
           </ul>
           <p className="auth__aside-note">
-            Accounts, personal projects and project invitations are live. Editing, teams and live collaboration
-            arrive in later phases.
+            Accounts, projects, teams, tasks, invitations and the file editor are live. Live collaboration
+            arrives in a later phase.
           </p>
         </div>
       </aside>

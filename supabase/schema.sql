@@ -53,8 +53,22 @@ create table if not exists public.project_files (
   path text not null,
   language text not null default 'Plain text',
   content text not null default '',
+  revision integer not null default 1,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
+  unique (project_id, path)
+);
+
+-- Phase 7: existing databases get the revision column on re-run.
+alter table public.project_files
+  add column if not exists revision integer not null default 1;
+
+-- Phase 7: folders, including empty ones. Files stay in project_files.
+create table if not exists public.project_folders (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects (id) on delete cascade,
+  path text not null,
+  created_at timestamptz not null default now(),
   unique (project_id, path)
 );
 
@@ -74,6 +88,7 @@ create table if not exists public.project_invitations (
 
 create index if not exists project_members_user_idx on public.project_members (user_id);
 create index if not exists project_files_project_idx on public.project_files (project_id);
+create index if not exists project_folders_project_idx on public.project_folders (project_id);
 create index if not exists project_invitations_project_idx on public.project_invitations (project_id);
 
 -- =========================================================
@@ -225,7 +240,7 @@ begin
     'Markdown',
     '# ' || new.name || E'\n\n' ||
       coalesce(nullif(new.description, ''), 'A new project.') ||
-      E'\n\nThis project lives in PostgreSQL. Editing and saving files arrive in a later phase.\n'
+      E'\n\nThis project lives in PostgreSQL. Edit files, create folders and save changes in the workspace.\n'
   );
 
   return new;
@@ -348,6 +363,7 @@ alter table public.teams enable row level security;
 alter table public.team_members enable row level security;
 alter table public.team_invitations enable row level security;
 alter table public.project_tasks enable row level security;
+alter table public.project_folders enable row level security;
 
 -- Remove every older policy on these tables first. This clears any policy
 -- left over from an earlier run that could block inserts or reads.
@@ -359,8 +375,8 @@ begin
     select policyname, tablename
       from pg_policies
      where schemaname = 'public'
-       and tablename in ('profiles', 'projects', 'project_members', 'project_files', 'project_invitations',
-                         'teams', 'team_members', 'team_invitations', 'project_tasks')
+       and tablename in ('profiles', 'projects', 'project_members', 'project_files', 'project_folders',
+                         'project_invitations', 'teams', 'team_members', 'team_invitations', 'project_tasks')
   loop
     execute format('drop policy if exists %I on public.%I', pol.policyname, pol.tablename);
   end loop;
@@ -419,11 +435,16 @@ create policy "project_members_select_member"
   on public.project_members for select to authenticated
   using (public.is_project_member(project_id, auth.uid()));
 
--- project_files: readable by members. There is no editor yet, so the client
--- has no write policy.
+-- project_files and project_folders: readable by members. There are no
+-- client write policies; every change goes through the file functions below.
 drop policy if exists "project_files_select_member" on public.project_files;
 create policy "project_files_select_member"
   on public.project_files for select to authenticated
+  using (public.is_project_member(project_id, auth.uid()));
+
+drop policy if exists "project_folders_select_member" on public.project_folders;
+create policy "project_folders_select_member"
+  on public.project_folders for select to authenticated
   using (public.is_project_member(project_id, auth.uid()));
 
 -- project_invitations: managed by project owners and admins. Invitees read
@@ -515,7 +536,7 @@ begin
     'Markdown',
     '# ' || v_name || E'\n\n' ||
       coalesce(nullif(v_desc, ''), 'A new project.') ||
-      E'\n\nThis project lives in PostgreSQL. Editing and saving files arrive in a later phase.\n'
+      E'\n\nThis project lives in PostgreSQL. Edit files, create folders and save changes in the workspace.\n'
   )
   on conflict (project_id, path) do nothing;
 
@@ -1242,6 +1263,513 @@ end;
 $$;
 
 -- =========================================================
+-- Phase 7: File editing
+-- =========================================================
+-- Files stay in project_files. project_folders stores folders, including
+-- empty ones. Every change goes through the functions below. They check
+-- project membership and role (viewers cannot change files), validate paths
+-- and use project_files.revision so an old tab cannot overwrite a newer save.
+
+-- One folder row for every parent folder of an existing file.
+insert into public.project_folders (project_id, path)
+select distinct f.project_id, array_to_string((string_to_array(f.path, '/'))[1:i], '/')
+  from public.project_files f
+ cross join lateral generate_series(1, array_length(string_to_array(f.path, '/'), 1) - 1) as i
+ where array_length(string_to_array(f.path, '/'), 1) > 1
+on conflict (project_id, path) do nothing;
+
+-- Path rules. They must match src/lib/files.ts.
+-- Letters, numbers, . _ - @ + only. No spaces, no backslash, no empty
+-- segment, no . or .. segment, no leading or trailing slash.
+create or replace function public.is_valid_file_path(p_path text)
+returns boolean
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  seg text;
+  n integer := 0;
+begin
+  if p_path is null or p_path <> btrim(p_path) then return false; end if;
+  if char_length(p_path) < 1 or char_length(p_path) > 255 then return false; end if;
+  if position(E'\\' in p_path) > 0 then return false; end if;
+  if left(p_path, 1) = '/' or right(p_path, 1) = '/' then return false; end if;
+
+  foreach seg in array string_to_array(p_path, '/') loop
+    n := n + 1;
+    if n > 20 then return false; end if;
+    if seg is null or seg = '' or seg = '.' or seg = '..' then return false; end if;
+    if char_length(seg) > 64 then return false; end if;
+    if seg !~ '^[A-Za-z0-9_@+.-]+$' then return false; end if;
+  end loop;
+
+  return n >= 1;
+end;
+$$;
+
+-- Language label from the file name. Must match detectLanguage in src/lib/files.ts.
+create or replace function public.file_language_for_path(p_path text)
+returns text
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  name text := lower(regexp_replace(coalesce(p_path, ''), '^.*/', ''));
+  ext text;
+begin
+  ext := (regexp_match(name, '\.([a-z0-9]+)$'))[1];
+  if ext is null then return 'Plain text'; end if;
+
+  return case ext
+    when 'tsx' then 'TSX'
+    when 'jsx' then 'JSX'
+    when 'ts' then 'TypeScript'
+    when 'mts' then 'TypeScript'
+    when 'cts' then 'TypeScript'
+    when 'js' then 'JavaScript'
+    when 'mjs' then 'JavaScript'
+    when 'cjs' then 'JavaScript'
+    when 'html' then 'HTML'
+    when 'htm' then 'HTML'
+    when 'css' then 'CSS'
+    when 'json' then 'JSON'
+    when 'md' then 'Markdown'
+    when 'markdown' then 'Markdown'
+    when 'py' then 'Python'
+    when 'sql' then 'SQL'
+    when 'xml' then 'XML'
+    else 'Plain text'
+  end;
+end;
+$$;
+
+-- Internal helper: make sure every parent folder of a path has a row.
+create or replace function public.ensure_parent_folders(p_project_id uuid, p_path text)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  parts text[] := string_to_array(p_path, '/');
+  i integer;
+begin
+  for i in 1 .. array_length(parts, 1) - 1 loop
+    insert into public.project_folders (project_id, path)
+    values (p_project_id, array_to_string(parts[1:i], '/'))
+    on conflict (project_id, path) do nothing;
+  end loop;
+end;
+$$;
+
+-- Create a file. Owner, admin or member only.
+create or replace function public.create_file(p_project_id uuid, p_path text, p_content text default '')
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_path text := btrim(coalesce(p_path, ''));
+  v_content text := coalesce(p_content, '');
+  v_role text;
+  v_lang text;
+  v_id uuid;
+  v_rev integer;
+  v_ts timestamptz;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  v_role := public.project_role(p_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if not public.is_valid_file_path(v_path) then
+    return jsonb_build_object('status', 'invalid_path');
+  end if;
+
+  if octet_length(v_content) > 524288 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  -- A file and a folder cannot share a path, and a file cannot live under a file.
+  if exists (select 1 from public.project_files where project_id = p_project_id and path = v_path)
+     or exists (select 1 from public.project_folders where project_id = p_project_id and path = v_path) then
+    return jsonb_build_object('status', 'exists');
+  end if;
+  if exists (
+    select 1 from public.project_files f
+     where f.project_id = p_project_id
+       and left(v_path, char_length(f.path) + 1) = f.path || '/'
+  ) then
+    return jsonb_build_object('status', 'exists');
+  end if;
+
+  v_lang := public.file_language_for_path(v_path);
+
+  begin
+    perform public.ensure_parent_folders(p_project_id, v_path);
+    insert into public.project_files (project_id, path, language, content)
+    values (p_project_id, v_path, v_lang, v_content)
+    returning id, revision, updated_at into v_id, v_rev, v_ts;
+  exception when unique_violation then
+    return jsonb_build_object('status', 'exists');
+  end;
+
+  return jsonb_build_object('status', 'ok', 'file_id', v_id, 'path', v_path, 'language', v_lang,
+                            'revision', v_rev, 'updated_at', v_ts);
+end;
+$$;
+
+-- The project_folders table is created next to project_files above.
+
+-- Create a folder. Owner, admin or member only.
+create or replace function public.create_folder(p_project_id uuid, p_path text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_path text := btrim(coalesce(p_path, ''));
+  v_role text;
+  v_id uuid;
+  v_ts timestamptz;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  v_role := public.project_role(p_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if not public.is_valid_file_path(v_path) then
+    return jsonb_build_object('status', 'invalid_path');
+  end if;
+
+  if exists (select 1 from public.project_files where project_id = p_project_id and path = v_path)
+     or exists (select 1 from public.project_folders where project_id = p_project_id and path = v_path) then
+    return jsonb_build_object('status', 'exists');
+  end if;
+  if exists (
+    select 1 from public.project_files f
+     where f.project_id = p_project_id
+       and left(v_path, char_length(f.path) + 1) = f.path || '/'
+  ) then
+    return jsonb_build_object('status', 'exists');
+  end if;
+
+  begin
+    perform public.ensure_parent_folders(p_project_id, v_path);
+    insert into public.project_folders (project_id, path)
+    values (p_project_id, v_path)
+    returning id, created_at into v_id, v_ts;
+  exception when unique_violation then
+    return jsonb_build_object('status', 'exists');
+  end;
+
+  return jsonb_build_object('status', 'ok', 'folder_id', v_id, 'path', v_path, 'created_at', v_ts);
+end;
+$$;
+
+-- Save file text. Only when the server revision still equals the expected
+-- revision. On a mismatch nothing changes and the current server copy is
+-- returned with status 'conflict'.
+create or replace function public.save_file(p_file_id uuid, p_content text, p_expected_revision integer)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  f record;
+  v_role text;
+  v_content text := coalesce(p_content, '');
+  v_rev integer;
+  v_ts timestamptz;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select id, project_id, path, revision, content, updated_at into f
+    from public.project_files where id = p_file_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(f.project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if p_expected_revision is null or p_expected_revision < 1 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if octet_length(v_content) > 524288 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  if f.revision <> p_expected_revision then
+    return jsonb_build_object('status', 'conflict', 'current_revision', f.revision,
+                              'current_content', f.content, 'current_updated_at', f.updated_at);
+  end if;
+
+  update public.project_files
+     set content = v_content, revision = revision + 1
+   where id = p_file_id and revision = p_expected_revision
+  returning revision, updated_at into v_rev, v_ts;
+
+  if not found then
+    -- Another save landed between the read and the update.
+    select revision, content, updated_at into f
+      from public.project_files where id = p_file_id;
+    return jsonb_build_object('status', 'conflict', 'current_revision', f.revision,
+                              'current_content', f.content, 'current_updated_at', f.updated_at);
+  end if;
+
+  return jsonb_build_object('status', 'ok', 'revision', v_rev, 'updated_at', v_ts);
+end;
+$$;
+
+-- Rename or move one file. Owner, admin or member only.
+create or replace function public.rename_file(p_file_id uuid, p_new_path text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  f record;
+  v_role text;
+  v_path text := btrim(coalesce(p_new_path, ''));
+  v_lang text;
+  v_rev integer;
+  v_ts timestamptz;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select id, project_id, path, language, revision, content, updated_at into f
+    from public.project_files where id = p_file_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(f.project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if not public.is_valid_file_path(v_path) then
+    return jsonb_build_object('status', 'invalid_path');
+  end if;
+
+  if v_path = f.path then
+    return jsonb_build_object('status', 'ok', 'file_id', p_file_id, 'path', f.path, 'language', f.language,
+                              'revision', f.revision, 'updated_at', f.updated_at, 'content', f.content);
+  end if;
+
+  if exists (select 1 from public.project_files where project_id = f.project_id and path = v_path and id <> p_file_id)
+     or exists (select 1 from public.project_folders where project_id = f.project_id and path = v_path) then
+    return jsonb_build_object('status', 'exists');
+  end if;
+  if exists (
+    select 1 from public.project_files o
+     where o.project_id = f.project_id and o.id <> p_file_id
+       and left(v_path, char_length(o.path) + 1) = o.path || '/'
+  ) then
+    return jsonb_build_object('status', 'exists');
+  end if;
+
+  v_lang := public.file_language_for_path(v_path);
+
+  begin
+    perform public.ensure_parent_folders(f.project_id, v_path);
+    update public.project_files
+       set path = v_path, language = v_lang, revision = revision + 1
+     where id = p_file_id
+    returning revision, updated_at into v_rev, v_ts;
+  exception when unique_violation then
+    return jsonb_build_object('status', 'exists');
+  end;
+
+  return jsonb_build_object('status', 'ok', 'file_id', p_file_id, 'path', v_path, 'language', v_lang,
+                            'revision', v_rev, 'updated_at', v_ts, 'content', f.content);
+end;
+$$;
+
+-- Rename or move a folder. Every file and folder inside moves with it and
+-- each moved file gets a new revision. Owner, admin or member only.
+create or replace function public.rename_folder(p_folder_id uuid, p_new_path text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  fo record;
+  v_role text;
+  v_path text := btrim(coalesce(p_new_path, ''));
+  v_files integer := 0;
+  v_folders integer := 0;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select id, project_id, path into fo from public.project_folders where id = p_folder_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(fo.project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if not public.is_valid_file_path(v_path) then
+    return jsonb_build_object('status', 'invalid_path');
+  end if;
+
+  if v_path = fo.path then
+    return jsonb_build_object('status', 'ok', 'folder_id', p_folder_id, 'path', fo.path,
+                              'renamed_files', 0, 'renamed_folders', 0);
+  end if;
+
+  -- Nothing may exist at the target or inside it, and no ancestor may be a file.
+  if exists (
+    select 1 from public.project_folders where project_id = fo.project_id
+      and (path = v_path or left(path, char_length(v_path) + 1) = v_path || '/')
+  ) or exists (
+    select 1 from public.project_files where project_id = fo.project_id
+      and (path = v_path or left(path, char_length(v_path) + 1) = v_path || '/')
+  ) or exists (
+    select 1 from public.project_files f where f.project_id = fo.project_id
+      and left(v_path, char_length(f.path) + 1) = f.path || '/'
+  ) then
+    return jsonb_build_object('status', 'exists');
+  end if;
+
+  -- A folder cannot move inside itself.
+  if left(v_path, char_length(fo.path) + 1) = fo.path || '/' then
+    return jsonb_build_object('status', 'invalid_path');
+  end if;
+
+  begin
+    perform public.ensure_parent_folders(fo.project_id, v_path);
+
+    update public.project_folders
+       set path = v_path || substring(path from char_length(fo.path) + 1)
+     where project_id = fo.project_id and id <> p_folder_id
+       and left(path, char_length(fo.path) + 1) = fo.path || '/';
+    get diagnostics v_folders = row_count;
+
+    update public.project_files
+       set path = v_path || substring(path from char_length(fo.path) + 1),
+           revision = revision + 1
+     where project_id = fo.project_id
+       and left(path, char_length(fo.path) + 1) = fo.path || '/';
+    get diagnostics v_files = row_count;
+
+    update public.project_folders set path = v_path where id = p_folder_id;
+  exception when unique_violation then
+    return jsonb_build_object('status', 'exists');
+  end;
+
+  return jsonb_build_object('status', 'ok', 'folder_id', p_folder_id, 'path', v_path,
+                            'renamed_files', v_files, 'renamed_folders', v_folders + 1);
+end;
+$$;
+
+-- Delete one file. Owner, admin or member only.
+create or replace function public.delete_file(p_file_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_project_id uuid;
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select project_id into v_project_id from public.project_files where id = p_file_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  delete from public.project_files where id = p_file_id;
+
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- Delete a folder and everything inside it. Owner, admin or member only.
+create or replace function public.delete_folder(p_folder_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  fo record;
+  v_role text;
+  v_files integer := 0;
+  v_folders integer := 0;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+
+  select id, project_id, path into fo from public.project_folders where id = p_folder_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(fo.project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  delete from public.project_files
+   where project_id = fo.project_id
+     and left(path, char_length(fo.path) + 1) = fo.path || '/';
+  get diagnostics v_files = row_count;
+
+  delete from public.project_folders
+   where project_id = fo.project_id
+     and (id = p_folder_id or left(path, char_length(fo.path) + 1) = fo.path || '/');
+  get diagnostics v_folders = row_count;
+
+  return jsonb_build_object('status', 'ok', 'deleted_files', v_files, 'deleted_folders', v_folders);
+end;
+$$;
+
+-- =========================================================
 -- Table privileges
 -- =========================================================
 -- Row Level Security decides which rows a user may read or change.
@@ -1269,6 +1797,13 @@ grant select, insert, update, delete
 -- rename or re-describe a project directly. Delete stays owner-only by RLS.
 revoke insert, update on table public.projects from authenticated;
 grant update (name, description) on table public.projects to authenticated;
+
+-- Phase 7: files and folders are read by project members. All writes go
+-- through the file functions, so the client gets read access only. A direct
+-- write could skip the role, path, size and revision checks.
+grant select on table public.project_folders to authenticated;
+revoke insert, update, delete on table public.project_folders from authenticated;
+revoke insert, update, delete on table public.project_files from authenticated;
 
 -- =========================================================
 -- Function permissions
@@ -1310,6 +1845,24 @@ grant execute on function public.create_task(uuid, text, text, text, text, uuid)
 grant execute on function public.update_task(uuid, text, text, text, text, uuid) to authenticated;
 grant execute on function public.set_task_status(uuid, text) to authenticated;
 grant execute on function public.delete_task(uuid) to authenticated;
+
+revoke all on function public.is_valid_file_path(text) from public;
+revoke all on function public.file_language_for_path(text) from public;
+revoke all on function public.ensure_parent_folders(uuid, text) from public;
+revoke all on function public.create_file(uuid, text, text) from public;
+revoke all on function public.create_folder(uuid, text) from public;
+revoke all on function public.save_file(uuid, text, integer) from public;
+revoke all on function public.rename_file(uuid, text) from public;
+revoke all on function public.rename_folder(uuid, text) from public;
+revoke all on function public.delete_file(uuid) from public;
+revoke all on function public.delete_folder(uuid) from public;
+grant execute on function public.create_file(uuid, text, text) to authenticated;
+grant execute on function public.create_folder(uuid, text) to authenticated;
+grant execute on function public.save_file(uuid, text, integer) to authenticated;
+grant execute on function public.rename_file(uuid, text) to authenticated;
+grant execute on function public.rename_folder(uuid, text) to authenticated;
+grant execute on function public.delete_file(uuid) to authenticated;
+grant execute on function public.delete_folder(uuid) to authenticated;
 
 revoke all on function public.is_project_member(uuid, uuid) from public;
 revoke all on function public.project_role(uuid, uuid) from public;
