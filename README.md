@@ -243,9 +243,13 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
 6. **Activity history** does not exist. Tasks keep only `created_at` and `updated_at`. A real
    activity feed needs a persisted events table; do not build one from guesswork.
 7. **Real-time presence is built in (8B.1); live editing is not.** Each workspace shows who is
-   online or idle in that project, driven by Supabase Realtime and a server-checked presence
-   table. Editing is still last-write-wins per file with revision checks. Live collaboration
-   needs a presence and change channel plus conflict rules.
+   online or idle in that project. Presence uses a per-project Supabase Realtime presence
+   channel for live join/leave, backed by a server-checked table and RPCs that enforce
+   membership and a 90 second stale rule. Editing is still last-write-wins per file with
+   revision checks. Live collaboration needs a change channel plus conflict rules.
+   Live presence was checked with two real signed-in users (membership gating, isolation,
+   clear scoping, stale cleanup, and Realtime join events). This is not production tuned:
+   add load and abuse tests before a wide rollout.
 8. **Tests are small.**    Unit tests cover file path validation, save-state rules and file service
    conflict mapping (28 tests). Live database authorization was checked with a one-off script.
    Add integration tests for RPCs before large changes.
