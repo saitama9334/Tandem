@@ -264,4 +264,8 @@ describe('supabase/schema.sql — Phase 8B.3 task activity', () => {
     expect(schema).toContain('grant select on table public.project_activity to authenticated;');
     expect(schema).toContain('revoke insert, update, delete on table public.project_activity from authenticated;');
   });
+
+  it('exposes the activity table on the realtime publication for pushes', () => {
+    expect(schema).toContain('alter publication supabase_realtime add table public.project_activity;');
+  });
 });

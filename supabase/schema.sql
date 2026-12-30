@@ -670,6 +670,20 @@ create policy "project_activity_select_member"
 grant select on table public.project_activity to authenticated;
 revoke insert, update, delete on table public.project_activity from authenticated;
 
+-- Realtime: expose activity events on the default publication so subscribed
+-- members receive inserts without polling. Guarded so the file stays safe to
+-- re-run.
+do $do$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'project_activity'
+  ) then
+    alter publication supabase_realtime add table public.project_activity;
+  end if;
+end
+$do$;
+
 -- Project creation function
 -- =========================================================
 -- Creates a project for the signed-in user and makes them its owner. It runs
