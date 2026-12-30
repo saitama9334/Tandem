@@ -76,3 +76,39 @@ describe('taskService claim and release', () => {
     }
   });
 });
+
+describe('taskService update reassignment errors', () => {
+  beforeEach(() => {
+    rpc.mockReset();
+  });
+
+  it('reports not_allowed when reassignment is rejected', async () => {
+    rpc.mockResolvedValue({ data: { status: 'not_allowed' }, error: null });
+    const service = createSupabaseTaskService();
+    const result = await service.update(TASK_ID, PROJECT_ID, {
+      title: 'Task',
+      description: '',
+      status: 'todo',
+      priority: 'medium',
+      assigneeId: '55555555-5555-5555-5555-555555555555',
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('not_allowed');
+  });
+
+  it('reports invalid_assignee when assigning a non-member', async () => {
+    rpc.mockResolvedValue({ data: { status: 'invalid_assignee' }, error: null });
+    const service = createSupabaseTaskService();
+    const result = await service.update(TASK_ID, PROJECT_ID, {
+      title: 'Task',
+      description: '',
+      status: 'todo',
+      priority: 'medium',
+      assigneeId: '55555555-5555-5555-5555-555555555555',
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('invalid_assignee');
+  });
+});

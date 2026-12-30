@@ -296,3 +296,31 @@ describe('supabase/schema.sql — Phase 8C.1 task ownership', () => {
     expect(schema).toContain('grant execute on function public.release_task(uuid) to authenticated;');
   });
 });
+
+describe('supabase/schema.sql — Phase 8C.1 authorized reassignment', () => {
+  it('restricts assignment changes in update_task to owners and admins', () => {
+    const body = functionBody('update_task');
+    expect(body).toContain('if p_assignee_id is distinct from v_old_assignee_id');
+    expect(body).toContain("and v_role not in ('owner', 'admin') then");
+    expect(body).toContain("return jsonb_build_object('status', 'not_allowed')");
+  });
+
+  it('validates the new assignee is a project member', () => {
+    const body = functionBody('update_task');
+    expect(body).toContain('public.is_project_member(v_project_id, p_assignee_id)');
+    expect(body).toContain("'invalid_assignee'");
+  });
+
+  it('avoids duplicate activity for an unchanged assignment', () => {
+    const body = functionBody('update_task');
+    expect(body).toContain('and p_assignee_id is not distinct from v_old_assignee_id then');
+  });
+
+  it('records previous and new assignee metadata on assignment changes', () => {
+    const body = functionBody('update_task');
+    expect(body).toContain("'previous_assignee_id', v_old_assignee_id");
+    expect(body).toContain("'previous_assignee_name'");
+    expect(body).toContain("'assignee_id', p_assignee_id");
+    expect(body).toContain("'assignee_name'");
+  });
+});

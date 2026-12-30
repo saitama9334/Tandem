@@ -218,6 +218,7 @@ export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps)
     done: tasks.filter((task) => task.status === 'done').length,
   };
   const visible = filter === 'all' ? tasks : tasks.filter((task) => task.status === filter);
+  const canAssign = project.role === 'owner' || project.role === 'admin';
 
   return (
     <div className="tasks">
@@ -457,8 +458,13 @@ export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps)
               label="Assignee"
               optional
               value={form.assigneeId}
+              disabled={!canAssign}
               onChange={(event) => setForm((prev) => ({ ...prev, assigneeId: event.target.value }))}
-              hint="Only people in this project can be assigned."
+              hint={
+                canAssign
+                  ? 'Only people in this project can be assigned.'
+                  : 'Only project owners and admins can reassign tasks. Use Claim or Release for your own assignment.'
+              }
             >
               <option value="">Unassigned</option>
               {project.members.map((member) => (

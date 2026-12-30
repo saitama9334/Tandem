@@ -1391,6 +1391,13 @@ begin
     return jsonb_build_object('status', 'invalid_assignee');
   end if;
 
+  -- Only project owners and admins may change task assignment. Regular members
+  -- must use claim_task/release_task for their own assignment changes.
+  if p_assignee_id is distinct from v_old_assignee_id
+     and v_role not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
   if v_title = v_old_title
      and v_desc = v_old_description
      and p_status = v_old_status
