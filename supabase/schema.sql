@@ -1316,6 +1316,9 @@ begin
   values (p_project_id, v_title, v_desc, p_status, p_priority, p_assignee_id, uid)
   returning id into new_id;
 
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (p_project_id, uid, 'task_created', 'task', new_id, jsonb_build_object('title', v_title, 'status', p_status));
+
   return jsonb_build_object('status', 'ok', 'task_id', new_id);
 end;
 $$;
@@ -1339,14 +1342,20 @@ declare
   v_title text := trim(coalesce(p_title, ''));
   v_desc text := coalesce(p_description, '');
   v_project_id uuid;
+  v_old_title text;
+  v_old_description text;
   v_old_status text;
+  v_old_priority text;
+  v_old_assignee_id uuid;
   v_role text;
 begin
   if uid is null then
     return jsonb_build_object('status', 'unauthenticated');
   end if;
 
-  select project_id into v_project_id from public.project_tasks where id = p_task_id;
+  select project_id, title, description, status, priority, assignee_id
+    into v_project_id, v_old_title, v_old_description, v_old_status, v_old_priority, v_old_assignee_id
+    from public.project_tasks where id = p_task_id;
   if not found then
     return jsonb_build_object('status', 'not_found');
   end if;
@@ -1368,6 +1377,14 @@ begin
     return jsonb_build_object('status', 'invalid_assignee');
   end if;
 
+  if v_title = v_old_title
+     and v_desc = v_old_description
+     and p_status = v_old_status
+     and p_priority = v_old_priority
+     and p_assignee_id is not distinct from v_old_assignee_id then
+    return jsonb_build_object('status', 'ok', 'task_id', p_task_id);
+  end if;
+
   update public.project_tasks
      set title = v_title,
          description = v_desc,
@@ -1375,6 +1392,14 @@ begin
          priority = p_priority,
          assignee_id = p_assignee_id
    where id = p_task_id;
+
+  if p_status = 'done' and v_old_status is distinct from 'done' then
+    insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+    values (v_project_id, uid, 'task_completed', 'task', p_task_id, jsonb_build_object('title', v_title, 'status', p_status));
+  else
+    insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+    values (v_project_id, uid, 'task_updated', 'task', p_task_id, jsonb_build_object('title', v_title, 'status', p_status));
+  end if;
 
   return jsonb_build_object('status', 'ok', 'task_id', p_task_id);
 end;
@@ -1390,6 +1415,7 @@ as $$
 declare
   uid uuid := auth.uid();
   v_project_id uuid;
+  v_title text;
   v_old_status text;
   v_role text;
 begin
@@ -1397,7 +1423,7 @@ begin
     return jsonb_build_object('status', 'unauthenticated');
   end if;
 
-  select project_id into v_project_id from public.project_tasks where id = p_task_id;
+  select project_id, title, status into v_project_id, v_title, v_old_status from public.project_tasks where id = p_task_id;
   if not found then
     return jsonb_build_object('status', 'not_found');
   end if;
@@ -1411,7 +1437,19 @@ begin
     return jsonb_build_object('status', 'invalid_input');
   end if;
 
+  if p_status = v_old_status then
+    return jsonb_build_object('status', 'ok', 'task_id', p_task_id);
+  end if;
+
   update public.project_tasks set status = p_status where id = p_task_id;
+
+  if p_status = 'done' then
+    insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+    values (v_project_id, uid, 'task_completed', 'task', p_task_id, jsonb_build_object('title', v_title, 'status', p_status));
+  else
+    insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+    values (v_project_id, uid, 'task_updated', 'task', p_task_id, jsonb_build_object('title', v_title, 'status', p_status));
+  end if;
 
   return jsonb_build_object('status', 'ok', 'task_id', p_task_id);
 end;
@@ -1434,7 +1472,7 @@ begin
     return jsonb_build_object('status', 'unauthenticated');
   end if;
 
-  select project_id into v_project_id from public.project_tasks where id = p_task_id;
+  select project_id, title into v_project_id, v_title from public.project_tasks where id = p_task_id;
   if not found then
     return jsonb_build_object('status', 'not_found');
   end if;
@@ -1443,6 +1481,9 @@ begin
   if v_role is null or v_role not in ('owner', 'admin', 'member') then
     return jsonb_build_object('status', 'not_allowed');
   end if;
+
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (v_project_id, uid, 'task_deleted', 'task', p_task_id, jsonb_build_object('title', v_title));
 
   delete from public.project_tasks where id = p_task_id;
 

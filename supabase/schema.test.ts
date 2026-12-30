@@ -189,3 +189,79 @@ describe('supabase/schema.sql — Phase 8B.1 project presence', () => {
     expect(block).not.toContain('to anon');
   });
 });
+describe('supabase/schema.sql — Phase 8B.3 task activity', () => {
+  const taskFunctions = ['create_task', 'update_task', 'set_task_status', 'delete_task'];
+
+  it('defines task functions once as SECURITY DEFINER with a fixed search_path', () => {
+    for (const name of taskFunctions) {
+      const create = `create or replace function public.${name}(`;
+      expect(schema.split(create).length - 1, `function ${name} should be created once`).toBe(1);
+
+      const body = functionBody(name);
+      expect(body).toContain('language plpgsql');
+      expect(body).toContain('security definer');
+      expect(body).toContain('set search_path = public, pg_temp');
+    }
+  });
+
+  it('reads auth.uid() and checks the caller project role in every task function', () => {
+    for (const name of taskFunctions) {
+      const body = functionBody(name);
+      expect(body, `${name} should read auth.uid()`).toContain('auth.uid()');
+      expect(body, `${name} should check the caller role`).toMatch(/project_role\((p_project_id|v_project_id), uid\)/);
+      expect(body).toContain("if v_role is null or v_role not in ('owner', 'admin', 'member')");
+    }
+  });
+
+  it('records task_created after a successful create_task insert', () => {
+    const body = functionBody('create_task');
+    expect(body).toContain("insert into public.project_activity");
+    expect(body).toContain("'task_created'");
+    expect(body).toContain("uid, 'task_created'");
+    expect(body.indexOf("insert into public.project_tasks")).toBeLessThan(body.indexOf("insert into public.project_activity"));
+  });
+
+  it('records task_completed only for a transition to done in update_task', () => {
+    const body = functionBody('update_task');
+    expect(body).toContain("'task_completed'");
+    expect(body).toContain("'task_updated'");
+    expect(body).toContain("if p_status = 'done' and v_old_status is distinct from 'done'");
+    expect(body.indexOf("update public.project_tasks")).toBeLessThan(body.indexOf("insert into public.project_activity"));
+  });
+
+  it('avoids duplicate events when update_task changes nothing', () => {
+    const body = functionBody('update_task');
+    expect(body).toContain('if v_title = v_old_title');
+    expect(body).toContain('and p_assignee_id is not distinct from v_old_assignee_id then');
+    const noopIndex = body.indexOf('if v_title = v_old_title');
+    const activityIndex = body.indexOf("insert into public.project_activity");
+    expect(noopIndex).toBeGreaterThan(-1);
+    expect(noopIndex).toBeLessThan(activityIndex);
+  });
+
+  it('records task_completed or task_updated in set_task_status', () => {
+    const body = functionBody('set_task_status');
+    expect(body).toContain("'task_completed'");
+    expect(body).toContain("'task_updated'");
+    expect(body).toContain('if p_status = v_old_status then');
+    expect(body.indexOf("update public.project_tasks")).toBeLessThan(body.indexOf("insert into public.project_activity"));
+  });
+
+  it('records task_deleted before deleting the task row', () => {
+    const body = functionBody('delete_task');
+    expect(body).toContain("'task_deleted'");
+    expect(body.indexOf("insert into public.project_activity")).toBeLessThan(body.indexOf("delete from public.project_tasks"));
+  });
+
+  it('uses auth.uid() as the activity actor in task functions', () => {
+    for (const name of taskFunctions) {
+      const body = functionBody(name);
+      expect(body).toContain("uid, 'task_");
+    }
+  });
+
+  it('keeps project_activity insert-only for the server and readable by members', () => {
+    expect(schema).toContain('grant select on table public.project_activity to authenticated;');
+    expect(schema).toContain('revoke insert, update, delete on table public.project_activity from authenticated;');
+  });
+});
