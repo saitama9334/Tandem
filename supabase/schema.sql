@@ -1386,7 +1386,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   uid uuid := auth.uid();
   v_project_id uuid;
@@ -1423,7 +1423,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   uid uuid := auth.uid();
   v_project_id uuid;
