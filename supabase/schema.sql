@@ -2336,5 +2336,17 @@ grant execute on function public.revoke_project_invitation(uuid) to authenticate
 grant execute on function public.update_project_member(uuid, uuid, text) to authenticated;
 grant execute on function public.remove_project_member(uuid, uuid) to authenticated;
 
+-- Realtime: expose project_activity so workspace timelines update live.
+do $do$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'project_activity'
+  ) then
+    alter publication supabase_realtime add table public.project_activity;
+  end if;
+end
+$do$;
+
 -- Ask the API layer to reload its schema cache after this script runs.
 notify pgrst, 'reload schema';

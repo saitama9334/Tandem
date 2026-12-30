@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Activity, RefreshCw } from 'lucide-react';
 import type { Project, ProjectActivityEvent } from '@/types/models';
 import { activityService } from '@/services';
+import { supabase } from '@/lib/supabase';
 import { Avatar, Button, EmptyState, ErrorState, Skeleton } from '@/components/ui';
 import { formatRelativeDate } from '@/lib/format';
 
@@ -99,6 +100,24 @@ export function ActivityPanel({ project }: ActivityPanelProps) {
     setHasMore(false);
     void load(0, false);
   }, [load]);
+
+  useEffect(() => {
+    if (!supabase) return;
+    const channel = supabase
+      .channel(`project-activity:${project.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'project_activity', filter: `project_id=eq.${project.id}` },
+        () => {
+          void load(0, false);
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void channel.unsubscribe();
+    };
+  }, [project.id, load]);
 
   if (status === 'loading') {
     return (
