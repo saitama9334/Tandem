@@ -235,9 +235,7 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
    use and update the sign-up flow to handle "check your inbox".
 2. **Rate limiting** is only what Supabase Auth provides. Add app-level limits (for example on
    task creation, team creation and invitation creation) before public launch.
-3. **Project invitation management** is SQL-only; there is no UI to create, list or revoke them,
-   and `role: admin` cannot be granted from the app yet. Project admin exists in the schema but
-   no screen assigns it.
+3. **Project invitation management** now has a UI: the workspace **Members** panel lets the owner or an admin invite a person (optionally by email, with a role), copy the link, revoke an open invitation, change a role, and remove a member. Owners may invite as Admin, Member or Viewer; admins may invite as Member or Viewer only, and only the owner can grant or change the admin role. Removing a member deletes their membership immediately, so access ends at once.
 4. **No UI for team deletion or member leaving a team on their own.** Only the owner removes
    members, and a team cannot be deleted in the app.
 5. **Profile updates are row-level, not column-level.** A user can still write fields such as
