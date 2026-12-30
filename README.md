@@ -201,8 +201,9 @@ src/
     dashboard/             DashboardPage
     projects/              ProjectsPage, ProjectCard, useProjects
     teams/                 TeamsPage, TeamDetailPage
-    workspace/             WorkspacePage, TasksPanel, FilesPanel, files/ (buffers, CodeEditor,
-                           FileTree, useWorkspaceFiles)
+    workspace/             WorkspacePage, TasksPanel, FilesPanel, ActivityPanel, PresenceBar,
+                           files/ (buffers, CodeEditor, FileTree, useWorkspaceFiles),
+                           useProjectPresence, useProjectActivity, activityTimeline
     account/, settings/    AccountPage, SettingsPage
   services/
     index.ts               Service registry
