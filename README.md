@@ -4,11 +4,13 @@ Tandem is a browser-based collaborative development environment (CDE).
 Core promise: **Build together without the complexity.**
 Philosophy: **Complexity underneath. Simplicity on top.**
 
-Current state: **Phase 7A (file editing foundation)**. Accounts, profiles, onboarding,
-personal projects, project invitations, teams, team invitations, project sharing and project
-tasks are live and backed by Supabase. The workspace has a file editor with folders, tabs,
-syntax highlighting, autosave and manual save, plus a task board. There is no live
-collaboration, review flow, terminal, preview or code execution yet.
+Current state: **Phase 8C.2 (real-time presence and task coordination views)**. Accounts, profiles, onboarding,
+personal projects, project invitations, teams, team invitations, project sharing, project
+tasks, file editor and real-time project presence are live and backed by Supabase. The workspace
+has a file editor with folders, tabs, syntax highlighting, autosave and manual save, a task
+board with All, Pending, Mine, and Recently completed task views, and a live presence panel
+showing who is online or idle in each project. There is no review flow, terminal, preview or
+code execution yet.
 
 ## Stack and dependencies
 
@@ -164,12 +166,17 @@ Unknown `/app/*` paths redirect to `/app`. Unknown paths show the 404 page.
   access.
 - Tasks: create, filter by status, view details, edit, assign to a project member, quick status
   change, delete. Priority Low/Medium/High. Owner, admin and member edit; viewer reads only.
+  Workspace task panel has All, Pending, Mine and Recently completed views.
+  Recently completed shows only completed tasks, sorted by `updatedAt` descending with
+  deterministic tie-breaking. Empty states are context-aware: the project has no tasks, the
+  selected view has no tasks, or the active status filter excludes the tasks in the view.
 - Empty, loading and error states on every data screen; clear messages for rejected actions.
 
 ## Not built yet
 
-Version history, project member management UI, creating project invitations in the app, live
-collaboration and presence, review/approval, terminal, preview, code execution, AI help,
+Version history, project member management UI (the workspace **Members** panel already handles
+invites, roles, revocation and removal), live
+collaboration (multi-user editing), review/approval, terminal, preview, code execution, AI help,
 activity feed, team deletion, account deletion, email change.
 
 The "Preview" and "Review" workspace tabs and the tool list in the workspace are labelled
@@ -240,9 +247,12 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
    members, and a team cannot be deleted in the app.
 5. **Profile updates are row-level, not column-level.** A user can still write fields such as
    `created_at` on their own profile through the API. Tighten with column grants if needed.
-6. **Activity history** does not exist. Tasks keep only `created_at` and `updated_at`. A real
-   activity feed needs a persisted events table; do not build one from guesswork.
-7. **Real-time presence is built in (8B.1); live editing is not.** Each workspace shows who is
+6. **Activity history exists per project.** Every project has a `project_activity` timeline that
+   records project creation, member joins and removals, file and folder changes, and task
+   events (created, updated, completed, deleted). The workspace **Activity** tab shows it and
+   updates live through Supabase Realtime. A site-wide activity feed across projects is not
+   built. Do not build one from guesswork.
+7. **Real-time presence is built in; live editing is not.** Each workspace shows who is
    online or idle in that project. Presence uses a per-project Supabase Realtime presence
    channel for live join/leave, backed by a server-checked table and RPCs that enforce
    membership and a 90 second stale rule. Editing is still last-write-wins per file with
@@ -251,8 +261,10 @@ supabase/schema.sql        Tables, triggers, RLS policies, functions, grants
    clear scoping, stale cleanup, and Realtime join events). This is not production tuned:
    add load and abuse tests before a wide rollout.
 8. **Tests are small.**    Unit tests cover file path validation, save-state rules and file service
-   conflict mapping (28 tests). Live database authorization was checked with a one-off script.
-   Add integration tests for RPCs before large changes.
+   conflict mapping (28 tests), plus task coordination behaviors and empty states (133 tests),
+   and presence and member-management service behavior.
+   Live database authorization is not checked by a script in this repository; add integration
+   tests for RPCs before large changes.
 9. **Google sign-in depends on external setup** (provider enabled, redirect URLs). Google users
    have no password until they set one with password recovery.
 10. **Password reset email** uses Supabase's built-in sender, which is rate-limited. Connect a
@@ -338,8 +350,7 @@ production URL, `/reset-password` and `/auth/callback` to Supabase Redirect URLs
 
 ## Suggested next steps
 
-1. Security hardening: email confirmation, rate limits, project invitation UI with roles,
-   tighter column grants, automated RLS tests.
+1. Security hardening: email confirmation, rate limits, tighter column grants, automated RLS tests.
 2. Real-time foundation: Supabase Realtime subscriptions and a persisted activity/events table.
 3. Version history and file-level review.
 4. Review flow, safe code execution, terminal, preview and AI help.
