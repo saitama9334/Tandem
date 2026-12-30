@@ -179,6 +179,20 @@ export interface ProjectInvitationInfo {
   token?: string;
 }
 
+export type PresenceStatus = 'online' | 'idle' | 'offline';
+
+export interface ProjectPresenceUser {
+  userId: string;
+  name: string;
+  status: PresenceStatus;
+  lastSeenAt: string;
+}
+
+export interface ProjectPresenceState {
+  projectId: string;
+  users: ProjectPresenceUser[];
+}
+
 export interface ProjectMemberAction {
   projectId: string;
   userId: string;

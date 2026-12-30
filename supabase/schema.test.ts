@@ -118,4 +118,71 @@ describe('supabase/schema.sql — Phase 8A member management', () => {
     expect(block).toContain('from public;');
     expect(block).not.toContain('to anon');
   });
+
+  it('exposes the presence table on the realtime publication for pushes', () => {
+    expect(schema).toContain('alter publication supabase_realtime set table public.project_presence;');
+  });
+});
+
+describe('supabase/schema.sql — Phase 8B.1 project presence', () => {
+  it('defines the presence table with a state check and a last-seen timestamp', () => {
+    expect(schema).toContain('create table if not exists public.project_presence (');
+    expect(schema).toContain(
+      "status text not null default 'offline' check (status in ('online', 'idle', 'offline'))"
+    );
+    expect(schema).toContain('last_seen_at timestamptz not null default now()');
+    expect(schema).toContain('primary key (user_id, project_id)');
+  });
+
+  it('enables row level security and allows members to read only', () => {
+    expect(schema).toContain('alter table public.project_presence enable row level security');
+    expect(schema).toContain('project_presence_select_member');
+    expect(schema).toContain('for select to authenticated');
+    expect(schema).toContain('grant select on table public.project_presence to authenticated');
+    expect(schema).toContain(
+      'revoke insert, update, delete on table public.project_presence from authenticated'
+    );
+  });
+
+  it('writes presence only through server functions that check membership', () => {
+    const setBody = functionBody('set_project_presence');
+    expect(setBody).toContain('security definer');
+    expect(setBody).toContain('set search_path = public, pg_temp');
+    expect(setBody).toContain('auth.uid()');
+    expect(setBody).toContain('not public.is_project_member(p_project_id, uid)');
+    expect(setBody).toContain("return jsonb_build_object('status', 'not_allowed')");
+
+    const clearBody = functionBody('clear_project_presence');
+    expect(clearBody).toContain('delete from public.project_presence');
+    expect(clearBody).toContain('user_id = uid');
+    expect(clearBody).toContain('auth.uid()');
+  });
+
+  it('exposes only online and idle as settable states', () => {
+    const setBody = functionBody('set_project_presence');
+    expect(setBody).toContain("v_status not in ('online', 'idle')");
+    expect(setBody).toContain("return jsonb_build_object('status', 'invalid_status')");
+  });
+
+  it('filters stale rows in the live presence function', () => {
+    const liveBody = functionBody('live_project_presence');
+    expect(liveBody).toContain("now() - interval '90 seconds'");
+    expect(liveBody).toContain('is_project_member(p.project_id, auth.uid())');
+  });
+
+  it('revokes the new presence functions from public and grants them to authenticated', () => {
+    for (const name of ['set_project_presence', 'clear_project_presence', 'live_project_presence']) {
+      expect(schema, `${name} should be revoked from public`).toContain(`revoke all on function public.${name}`);
+      expect(schema, `${name} should be granted to authenticated`).toContain(
+        `grant execute on function public.${name}`
+      );
+    }
+  });
+
+  it('does not grant the new presence functions to anonymous users', () => {
+    const start = schema.search('-- Phase 8B.1: project presence');
+    expect(start).toBeGreaterThan(-1);
+    const block = schema.slice(start, schema.indexOf('-- Project creation function'));
+    expect(block).not.toContain('to anon');
+  });
 });

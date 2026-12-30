@@ -1,5 +1,6 @@
 import { createSupabaseProjectService } from './projects/projectService';
 import { createSupabaseMembersService } from './projects/membersService';
+import { createSupabasePresenceService } from './projects/presenceService';
 import { createSupabaseInvitationService } from './invitations/invitationService';
 import { createSupabaseTeamService } from './teams/teamService';
 import { createSupabaseTaskService } from './tasks/taskService';
@@ -8,6 +9,7 @@ import { createSupabaseFileService } from './files/fileService';
 /** Service registry. Swap adapters here when the backend changes. */
 export const projectService = createSupabaseProjectService();
 export const membersService = createSupabaseMembersService();
+export const presenceService = createSupabasePresenceService();
 export const invitationService = createSupabaseInvitationService();
 export const teamService = createSupabaseTeamService();
 export const taskService = createSupabaseTaskService();
@@ -15,6 +17,7 @@ export const fileService = createSupabaseFileService();
 
 export type { ProjectService, CreateProjectInput } from './projects/projectService';
 export type { ProjectMembersService } from './projects/membersService';
+export type { ProjectPresenceService } from './projects/presenceService';
 export type { InvitationService, InvitationCheck } from './invitations/invitationService';
 export type { TeamService, TeamInput, CreatedInvitation } from './teams/teamService';
 export type { TaskService, TaskInput } from './tasks/taskService';
