@@ -3,6 +3,12 @@ import { CheckSquare, Plus, Trash2 } from 'lucide-react';
 import type { MembershipRole, Project, ProjectTask, TaskPriority, TaskStatus } from '@/types/models';
 import { taskService } from '@/services';
 import {
+  VIEW_LABELS,
+  viewCounts,
+  selectTasks,
+  type TasksView,
+} from './taskCoordination';
+import {
   Alert,
   Avatar,
   Badge,
@@ -69,6 +75,7 @@ export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<TasksView>('team');
   const [filter, setFilter] = useState<'all' | TaskStatus>('all');
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
@@ -217,12 +224,32 @@ export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps)
     in_progress: tasks.filter((task) => task.status === 'in_progress').length,
     done: tasks.filter((task) => task.status === 'done').length,
   };
-  const visible = filter === 'all' ? tasks : tasks.filter((task) => task.status === filter);
+  const viewCount = viewCounts(tasks, currentUserId);
+  const visible = selectTasks({
+    tasks,
+    view,
+    status: filter,
+    currentUserId,
+  });
   const canAssign = project.role === 'owner' || project.role === 'admin';
 
   return (
     <div className="tasks">
       <div className="tasks__bar">
+        <div className="tasks__views" role="group" aria-label="Choose a task view">
+          {(['my', 'unassigned', 'team', 'recent'] as TasksView[]).map((v) => (
+            <button
+              key={v}
+              type="button"
+              className={`tasks__view${view === v ? ' is-active' : ''}`}
+              aria-pressed={view === v}
+              onClick={() => setView(v)}
+            >
+              {VIEW_LABELS[v]}
+              <span className="tasks__count">{viewCount[v]}</span>
+            </button>
+          ))}
+        </div>
         <div className="tasks__filters" role="group" aria-label="Filter tasks by status">
           {(['all', 'todo', 'in_progress', 'done'] as const).map((key) => (
             <button
@@ -293,7 +320,15 @@ export function TasksPanel({ project, canEdit, currentUserId }: TasksPanelProps)
       )}
 
       {status === 'ready' && tasks.length > 0 && visible.length === 0 && (
-        <p className="ws__tree-empty">No tasks with this status.</p>
+        <p className="ws__tree-empty">
+          {view === 'my'
+            ? 'No tasks assigned to you yet. Open an unassigned task to claim it.'
+            : view === 'unassigned'
+              ? 'No unassigned tasks. Every task already has an owner.'
+              : view === 'recent'
+                ? 'No recent activity yet. Completed and in-progress tasks will appear here.'
+                : 'No tasks match this status.'}
+        </p>
       )}
 
       {status === 'ready' && visible.length > 0 && (

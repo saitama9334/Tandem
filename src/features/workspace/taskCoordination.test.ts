@@ -1,0 +1,217 @@
+import { describe, expect, it } from 'vitest';
+import type { ProjectTask, TaskPriority, TaskStatus } from '@/types/models';
+import {
+  VIEW_LABELS,
+  isViewEmpty,
+  selectTasks,
+  viewCounts,
+} from './taskCoordination';
+
+const NOW = '2026-01-15T10:00:00Z';
+
+function task({
+  id,
+  status = 'todo',
+  priority = 'medium' as TaskPriority,
+  assigneeId = undefined as string | undefined,
+  updatedAt = NOW,
+  assigneeName = undefined as string | undefined,
+}: {
+  id: string;
+  status?: TaskStatus;
+  priority?: TaskPriority;
+  assigneeId?: string;
+  updatedAt?: string;
+  assigneeName?: string;
+}): ProjectTask {
+  return {
+    id,
+    projectId: 'project-1',
+    title: `Task ${id}`,
+    description: '',
+    status,
+    priority,
+    assigneeId,
+    assigneeName,
+    createdByName: 'Creator',
+    createdAt: NOW,
+    updatedAt,
+  };
+}
+
+function tasks(...items: Array<ReturnType<typeof task>>): ProjectTask[] {
+  return items;
+}
+
+describe('taskCoordination', () => {
+  it('labels each view', () => {
+    expect(VIEW_LABELS.my).toBe('My tasks');
+    expect(VIEW_LABELS.unassigned).toBe('Unassigned');
+    expect(VIEW_LABELS.team).toBe('Team tasks');
+    expect(VIEW_LABELS.recent).toBe('Recent');
+  });
+
+  describe('view scoping', () => {
+    const all = tasks(
+      task({ id: 'a', status: 'todo', assigneeId: 'u1' }),
+      task({ id: 'b', status: 'in_progress', assigneeId: 'u1' }),
+      task({ id: 'c', status: 'done', assigneeId: 'u2' }),
+      task({ id: 'd', assigneeId: 'u1' }),
+      task({ id: 'e' }),
+      task({ id: 'f' }),
+    );
+
+    it('returns all tasks for the team view', () => {
+      expect(selectTasks({ tasks: all, view: 'team', status: 'all' })).toHaveLength(6);
+    });
+
+    it('returns only tasks assigned to the current user for my tasks', () => {
+      const mine = selectTasks({ tasks: all, view: 'my', status: 'all', currentUserId: 'u1' });
+      expect(mine).toHaveLength(3);
+      expect(mine.map((t) => t.id)).toEqual(['a', 'b', 'd']);
+    });
+
+    it('returns no tasks when the current user is missing for my tasks', () => {
+      const mine = selectTasks({ tasks: all, view: 'my', status: 'all', currentUserId: undefined });
+      expect(mine).toHaveLength(0);
+    });
+
+    it('returns only unassigned tasks for the unassigned view', () => {
+      const open = selectTasks({ tasks: all, view: 'unassigned', status: 'all' });
+      expect(open).toHaveLength(2);
+      expect(open.map((t) => t.id)).toEqual(['e', 'f']);
+    });
+
+    it('returns tasks ordered by most recently updated first for the recent view', () => {
+      const recent = tasks(
+        task({ id: 'old', updatedAt: '2026-01-10T00:00:00Z' }),
+        task({ id: 'new', updatedAt: '2026-01-15T00:00:00Z' }),
+        task({ id: 'mid', updatedAt: '2026-01-12T00:00:00Z' }),
+      );
+      const ordered = selectTasks({ tasks: recent, view: 'recent', status: 'all' });
+      expect(ordered.map((t) => t.id)).toEqual(['new', 'mid', 'old']);
+    });
+
+    it('limits the recent view to the most recent tasks', () => {
+      const many = tasks(
+        task({ id: '1', updatedAt: '2026-01-01T00:00:00Z' }),
+        task({ id: '2', updatedAt: '2026-01-02T00:00:00Z' }),
+        task({ id: '3', updatedAt: '2026-01-03T00:00:00Z' }),
+        task({ id: '4', updatedAt: '2026-01-04T00:00:00Z' }),
+        task({ id: '5', updatedAt: '2026-01-05T00:00:00Z' }),
+      );
+      const capped = selectTasks({ tasks: many, view: 'recent', status: 'all', recentLimit: 3 });
+      expect(capped).toHaveLength(3);
+      expect(capped.map((t) => t.id)).toEqual(['5', '4', '3']);
+    });
+
+    it('breaks updatedAt ties by id in the recent view', () => {
+      const tied = tasks(
+        task({ id: 'aaa', updatedAt: NOW }),
+        task({ id: 'zzz', updatedAt: NOW }),
+      );
+      const ordered = selectTasks({ tasks: tied, view: 'recent', status: 'all' });
+      expect(ordered.map((t) => t.id)).toEqual(['zzz', 'aaa']);
+    });
+  });
+
+  describe('status filtering on top of views', () => {
+    const all = tasks(
+      task({ id: 'a', status: 'todo', assigneeId: 'u1' }),
+      task({ id: 'b', status: 'in_progress', assigneeId: 'u1' }),
+      task({ id: 'c', status: 'done', assigneeId: 'u1' }),
+    );
+
+    it('keeps all statuses when the status filter is all', () => {
+      expect(
+        selectTasks({ tasks: all, view: 'my', status: 'all', currentUserId: 'u1' }),
+      ).toHaveLength(3);
+    });
+
+    it('narrows my tasks by status', () => {
+      expect(
+        selectTasks({ tasks: all, view: 'my', status: 'done', currentUserId: 'u1' }),
+      ).toHaveLength(1);
+      expect(selectTasks({ tasks: all, view: 'my', status: 'done', currentUserId: 'u1' })[0].id).toBe('c');
+    });
+
+    it('narrows team tasks by status', () => {
+      const teamDone = selectTasks({ tasks: all, view: 'team', status: 'done' });
+      expect(teamDone).toHaveLength(1);
+      expect(teamDone[0].id).toBe('c');
+    });
+
+    it('narrows the recent view by status', () => {
+      const many = tasks(
+        task({ id: 'old', status: 'todo', updatedAt: '2026-01-01T00:00:00Z' }),
+        task({ id: 'new', status: 'done', updatedAt: '2026-01-15T00:00:00Z' }),
+      );
+      const recentDone = selectTasks({ tasks: many, view: 'recent', status: 'done', recentLimit: 10 });
+      expect(recentDone).toHaveLength(1);
+      expect(recentDone[0].id).toBe('new');
+    });
+  });
+
+  describe('view counts', () => {
+    const all = tasks(
+      task({ id: 'a', assigneeId: 'u1' }),
+      task({ id: 'b', assigneeId: 'u1' }),
+      task({ id: 'c', assigneeId: 'u2' }),
+      task({ id: 'd' }),
+    );
+
+    it('counts tasks in each view from real data', () => {
+      const counts = viewCounts(all, 'u1');
+      expect(counts).toEqual({
+        my: 2,
+        unassigned: 1,
+        team: 4,
+        recent: 4,
+      });
+    });
+
+    it('returns zero for my tasks when the current user is unknown', () => {
+      expect(viewCounts(all, undefined).my).toBe(0);
+    });
+
+    it('returns zero for my tasks when the current user has no assignments', () => {
+      expect(viewCounts(all, 'u3').my).toBe(0);
+    });
+  });
+
+  describe('empty states', () => {
+    it('reports an empty view when no tasks match', () => {
+      const visible = selectTasks({
+        tasks: tasks(task({ id: 'a', assigneeId: 'u2' })),
+        view: 'my',
+        status: 'all',
+        currentUserId: 'u1',
+      });
+      expect(isViewEmpty(visible)).toBe(true);
+    });
+
+    it('reports a non-empty view when tasks match', () => {
+      const visible = selectTasks({
+        tasks: tasks(task({ id: 'a', assigneeId: 'u1' })),
+        view: 'my',
+        status: 'all',
+        currentUserId: 'u1',
+      });
+      expect(isViewEmpty(visible)).toBe(false);
+    });
+
+    it('reports the unassigned view as empty when every task is assigned', () => {
+      const visible = selectTasks({
+        tasks: tasks(task({ id: 'a', assigneeId: 'u1' }), task({ id: 'b', assigneeId: 'u2' })),
+        view: 'unassigned',
+        status: 'all',
+      });
+      expect(isViewEmpty(visible)).toBe(true);
+    });
+
+    it('reports the recent view as empty when the project has no tasks', () => {
+      const visible = selectTasks({ tasks: [], view: 'recent', status: 'all' });
+      expect(isViewEmpty(visible)).toBe(true);
+    });
+  });
+});
