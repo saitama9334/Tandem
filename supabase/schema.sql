@@ -608,12 +608,22 @@ grant execute on function public.live_project_presence(uuid) to authenticated;
 
 grant select on table public.project_presence to authenticated;
 revoke insert, update, delete on table public.project_presence from authenticated;
+
 -- Realtime: expose this table on the default publication so postgres_changes
--- events reach subscribed clients. Presence is still read through the RPC and
--- written only through the functions, so the publication adds pushes, not access.
-alter publication supabase_realtime set table public.project_presence;
-
-
+-- and presence events reach subscribed clients. We add the table instead of
+-- replacing the publication, so any other tables already published stay
+-- published. The guard makes the whole file safe to re-run.
+do $do$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+     where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'project_presence'
+  ) then
+    alter publication supabase_realtime add table public.project_presence;
+  end if;
+end
+$do$;
+
 -- Project creation function
 -- =========================================================
 -- Creates a project for the signed-in user and makes them its owner. It runs

@@ -7,58 +7,36 @@ const presenceService = createSupabasePresenceService();
 
 const STALE_PRUNE_MS = 90 * 1000;
 
-
-
-interface PresenceRow {
-  user_id: string;
-  project_id: string;
-  status: PresenceStatus;
-  last_seen_at: string;
-}
-
 /**
  * Track one user's presence in one project and expose the project's live list.
  *
- * Lifecycle:
- *  - On mount: load the current state, then subscribe to this project's rows.
- *  - Report online when the tab is visible, idle when it is hidden.
- *  - On reconnect (window online): reload and report again.
- *  - On unmount or leaving the project: unsubscribe, then clear this user's row.
+ * Source of truth: the `project_presence` table, written only through SECURITY
+ * DEFINER functions that check the signed-in user and project membership. The
+ * authoritative list (with names and the 90 second stale filter) comes from
+ * `live_project_presence` via `presenceService.load`.
  *
- * The database is the source of truth. Realtime only pushes changes. A stale
- * row is filtered by live_project_presence (90 seconds), so a crashed tab does
- * not show someone as present forever. Multiple tabs report and clear the same
- * per-user row; the last clear wins, which matches "present if any tab is open"
- * only while a tab is actively reporting. If two tabs share a user, the later
- * clear can remove the row while the other tab is still open; the next
- * visibility or reconnect reports it again, and the 90-second rule hides the
- * gap.
+ * Live updates: a Supabase Realtime **presence** channel per project. The client
+ * tracks itself and receives join/leave/sync events; each event refreshes the
+ * list. This keeps the UI live without polling. If Realtime presence is not
+ * available, the DB list still shows recent members and is refreshed on
+ * visibility and reconnect.
+ *
+ * Lifecycle: report online when the tab is visible, idle when hidden, clear and
+ * unsubscribe on unmount or leaving the project. Multiple tabs for one user
+ * report and clear the same per-user row; the last clear wins, and the 90
+ * second stale rule hides a gap until the next report.
  */
 
-export function useProjectPresence(projectId: string | null | undefined, userId: string | null | undefined) {
+export function useProjectPresence(
+  projectId: string | null | undefined,
+  userId: string | null | undefined
+) {
   const [users, setUsers] = useState<ProjectPresenceState['users']>([]);
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
 
   const channelRef = useRef<import('@supabase/supabase-js').RealtimeChannel | null>(null);
   const aliveRef = useRef(true);
-
-  const applyRows = useCallback((rows: PresenceRow[]) => {
-    setUsers((prev) => {
-      const byId = new Map(prev.map((user) => [user.userId, user]));
-      for (const row of rows) {
-        if (row.status === 'offline') continue;
-        byId.set(row.user_id, {
-          userId: row.user_id,
-          name: byId.get(row.user_id)?.name ?? 'Member',
-          status: row.status,
-          lastSeenAt: row.last_seen_at,
-        });
-      }
-      const live = new Set(rows.filter((row) => row.status !== 'offline').map((row) => row.user_id));
-      return [...byId.values()].filter((user) => live.has(user.userId));
-    });
-  }, []);
 
   const load = useCallback(async () => {
     if (!projectId) return;
@@ -91,24 +69,34 @@ export function useProjectPresence(projectId: string | null | undefined, userId:
       if (disposed || !supabase) return;
 
       const channel = supabase
-        .channel(`project-presence:${projectId}`)
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'project_presence', filter: `project_id=eq.${projectId}` },
-          (payload) => {
-            const row = payload.new as PresenceRow;
-            if (row && row.project_id === projectId) applyRows([row]);
+        .channel(`project-presence:${projectId}`, { config: { presence: { key: userId } } })
+        .on('presence', { event: 'sync' }, () => {
+          if (aliveRef.current) void load();
+        })
+        .on('presence', { event: 'join' }, () => {
+          if (aliveRef.current) void load();
+        })
+        .on('presence', { event: 'leave' }, () => {
+          if (aliveRef.current) void load();
+        })
+        .subscribe(async (subscribeStatus) => {
+          if (disposed) return;
+          if (subscribeStatus === 'SUBSCRIBED') {
+            try {
+              await channel.track({ status: document.hidden ? 'idle' : 'online' });
+            } catch {
+              // Retry on the next event or visibility change.
+            }
           }
-        )
-        .subscribe();
+        });
 
       if (!disposed) channelRef.current = channel;
     })();
 
     const report = () => {
-      if (!disposed) {
-        void presenceService.setStatus(projectId, document.hidden ? 'idle' : 'online');
-      }
+      if (disposed) return;
+      void presenceService.setStatus(projectId, document.hidden ? 'idle' : 'online');
+      void channelRef.current?.track({ status: document.hidden ? 'idle' : 'online' }).catch(() => {});
     };
 
     const handleVisibility = () => {
@@ -122,8 +110,8 @@ export function useProjectPresence(projectId: string | null | undefined, userId:
     };
 
     const handlePageHide = () => {
-      // Best-effort clear. If the tab dies before this runs, the 90-second
-      // stale rule in live_project_presence hides the row.
+      // Best-effort clear. If the tab dies first, the 90 second stale rule hides
+      // the row.
       void presenceService.clear(projectId);
     };
 
@@ -143,12 +131,13 @@ export function useProjectPresence(projectId: string | null | undefined, userId:
       if (channel) void channel.unsubscribe();
       void presenceService.clear(projectId);
     };
-  }, [projectId, userId, load, applyRows]);
+  }, [projectId, userId, load]);
 
   const setLocalStatus = useCallback(
     (next: Exclude<PresenceStatus, 'offline'>) => {
       if (!projectId) return;
       void presenceService.setStatus(projectId, next);
+      void channelRef.current?.track({ status: next }).catch(() => {});
     },
     [projectId]
   );

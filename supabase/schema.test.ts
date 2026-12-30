@@ -120,7 +120,10 @@ describe('supabase/schema.sql — Phase 8A member management', () => {
   });
 
   it('exposes the presence table on the realtime publication for pushes', () => {
-    expect(schema).toContain('alter publication supabase_realtime set table public.project_presence;');
+    expect(schema).toContain('alter publication supabase_realtime add table public.project_presence;');
+    // Must not replace the publication, or it would drop other realtime tables.
+    expect(schema).not.toContain('alter publication supabase_realtime set table');
+
   });
 });
 
