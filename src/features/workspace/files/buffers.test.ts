@@ -9,6 +9,7 @@ import {
   hasUnsavedChanges,
   isDirty,
   makeBuffer,
+  markCollaborativeBuffer,
   reloadBuffer,
   statusLabel,
 } from './buffers';
@@ -274,5 +275,24 @@ describe('file buffers', () => {
     });
     expect(refreshed.content).toBe('collaborative text');
     expect(refreshed.status).toBe('saved');
+  });
+
+  it('preserves collaborative text when reloading from the server', () => {
+    const collaborative = {
+      ...makeBuffer(base),
+      content: 'collaborative text',
+      savedContent: 'collaborative text',
+      collaborative: true,
+    };
+    const reloaded = reloadBuffer(collaborative, { ...base, content: 'stale legacy content', revision: 7 });
+    expect(reloaded.content).toBe('collaborative text');
+    expect(reloaded.savedContent).toBe('collaborative text');
+    expect(reloaded.status).toBe('saved');
+    expect(reloaded.collaborative).toBe(true);
+    expect(reloaded.docEpoch).toBe(1);
+
+    const marked = markCollaborativeBuffer(makeBuffer(base));
+    expect(marked.collaborative).toBe(true);
+    expect(marked.content).toBe(base.content);
   });
 });

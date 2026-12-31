@@ -168,10 +168,38 @@ export function completeSave(buffer: FileBuffer, snapshot: SaveSnapshot, outcome
 
 /** Replace the buffer with the server copy, for example after a conflict or a reload. */
 export function reloadBuffer(buffer: FileBuffer, file: ProjectFile): FileBuffer {
+  if (buffer.collaborative) {
+    // Collaborative text is authoritative and must not be replaced by a stale
+    // legacy server copy. Keep the collaborative text and update metadata only.
+    return {
+      ...buffer,
+      path: file.path,
+      language: file.language,
+      revision: file.revision,
+      lastSavedAt: file.updatedAt,
+      status: 'saved',
+      error: null,
+      conflict: null,
+      collaborative: true,
+      docEpoch: buffer.docEpoch + 1,
+    };
+  }
   return {
     ...makeBuffer(file),
     editSeq: buffer.editSeq + 1,
     docEpoch: buffer.docEpoch + 1,
+  };
+}
+
+/** Mark a buffer as collaborative without changing its text. */
+export function markCollaborativeBuffer(buffer: FileBuffer): FileBuffer {
+  if (buffer.collaborative) return buffer;
+  return {
+    ...buffer,
+    status: 'saved',
+    error: null,
+    conflict: null,
+    collaborative: true,
   };
 }
 

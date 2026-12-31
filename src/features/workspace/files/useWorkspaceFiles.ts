@@ -11,6 +11,7 @@ import {
   hasUnsavedChanges,
   isDirty,
   makeBuffer,
+  markCollaborativeBuffer,
   reloadBuffer,
   type FileBuffer,
   type SaveOutcomeResult,
@@ -208,6 +209,13 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
           collaborative: true,
         };
       });
+    },
+    [setBuffer],
+  );
+
+  const markCollaborative = useCallback(
+    (fileId: string) => {
+      setBuffer(fileId, (buffer) => markCollaborativeBuffer(buffer));
     },
     [setBuffer],
   );
@@ -676,6 +684,7 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
     setContent,
     setReadOnlyContent,
     setCollaborativeContent,
+    markCollaborative,
     saveFile,
     reloadFromServer,
     overwriteWithMine,
