@@ -12,20 +12,22 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { cn } from '@/lib/cn';
 import { hasErrors, validateProject, type FieldErrors } from '@/lib/validation';
 import { FilesPanel } from './FilesPanel';
+import { VersionHistoryPanel } from './VersionHistoryPanel';
 import { MemberManagementModal } from './MemberManagementModal';
 import { TasksPanel } from './TasksPanel';
 
-type TabId = 'files' | 'preview' | 'tasks' | 'review' | 'activity';
+type TabId = 'files' | 'preview' | 'tasks' | 'review' | 'activity' | 'history';
 
 const tabs: Array<{ id: TabId; label: string; planned?: boolean }> = [
   { id: 'files', label: 'Files' },
   { id: 'tasks', label: 'Tasks' },
   { id: 'activity', label: 'Activity' },
+  { id: 'history', label: 'History' },
   { id: 'preview', label: 'Preview', planned: true },
   { id: 'review', label: 'Review', planned: true },
 ];
 
-const plannedPanels: Record<Exclude<TabId, 'files' | 'tasks' | 'activity'>, { icon: typeof Eye; title: string; text: string }> = {
+const plannedPanels: Record<Exclude<TabId, 'files' | 'tasks' | 'activity' | 'history'>, { icon: typeof Eye; title: string; text: string }> = {
   preview: {
     icon: Eye,
     title: 'Preview is planned',
@@ -195,7 +197,7 @@ export function WorkspacePage() {
 
   const canManage = project.role === 'owner' || project.role === 'admin';
   const isProjectOwner = project.role === 'owner';
-  const planned = tab === 'files' || tab === 'tasks' || tab === 'activity' ? null : plannedPanels[tab];
+  const planned = tab === 'files' || tab === 'tasks' || tab === 'activity' || tab === 'history' ? null : plannedPanels[tab as 'preview' | 'review'];
   const PlannedIcon = planned?.icon;
 
   return (
@@ -290,7 +292,9 @@ export function WorkspacePage() {
 
         {tab === 'activity' && <ActivityPanel project={project} />}
 
-        {tab !== 'files' && tab !== 'tasks' && tab !== 'activity' && planned && PlannedIcon && (
+        {tab === 'history' && <VersionHistoryPanel project={project} canEdit={project.role !== 'viewer'} />}
+
+        {tab !== 'files' && tab !== 'tasks' && tab !== 'activity' && tab !== 'history' && planned && PlannedIcon && (
           <EmptyState
             icon={<PlannedIcon size={20} />}
             title={planned.title}

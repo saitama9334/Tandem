@@ -237,3 +237,44 @@ export interface ProjectActivityEvent {
   metadata: Record<string, unknown>;
   createdAt: string;
 }
+
+export type VersionType = 'checkpoint' | 'named';
+export type VersionFilter = 'all' | 'named' | 'checkpoint';
+export type VersionScope = 'project' | 'file';
+
+export interface ProjectVersionSummary {
+  id: string;
+  projectId: string;
+  versionType: VersionType;
+  title: string | null;
+  description: string;
+  createdById: string | null;
+  createdByName: string;
+  scope: VersionScope;
+  targetFileId: string | null;
+  parentVersionId: string | null;
+  createdAt: string;
+  fileCount: number;
+}
+
+export interface ProjectVersionFile {
+  id: string;
+  versionId: string;
+  fileId: string | null;
+  path: string;
+  language: string;
+  contentSha256: string;
+  byteSize: number;
+  isCollaborative: boolean;
+  collaborativeSnapshotId: string | null;
+  createdAt: string;
+}
+
+export interface ProjectVersionDetail extends ProjectVersionSummary {
+  files: ProjectVersionFile[];
+}
+
+export interface VersionPage {
+  versions: ProjectVersionSummary[];
+  hasMore: boolean;
+}
