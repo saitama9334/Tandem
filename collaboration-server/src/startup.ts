@@ -3,6 +3,7 @@ import { AuthorizationService } from './authorization.js';
 import { SupabaseAuthorizationDataSource } from './supabase-data.js';
 import { startLocalServer, type StartedLocalServer } from './server.js';
 import { configurePersistence } from './persistence.js';
+import { CheckpointEngine, SupabaseCheckpointDataSource } from './checkpoints.js';
 
 /**
  * Production wiring for the collaboration server.
@@ -32,6 +33,11 @@ export interface CollaborationServerConfig {
   host: string;
   revalidationIntervalMs: number;
   shutdownTimeoutMs: number;
+  checkpointMinIntervalMs: number;
+  checkpointInactivityMs: number;
+  checkpointSignificantChanges: number;
+  checkpointSignificantBytes: number;
+  checkpointDebounceMs: number;
 }
 
 export interface CollaborationServerEnvOptions {
@@ -67,6 +73,41 @@ export function loadConfigFromEnv(
     Number.MAX_SAFE_INTEGER,
     'COLLABORATION_SHUTDOWN_TIMEOUT_MS',
   );
+  const checkpointMinIntervalMs = parseInteger(
+    env.COLLABORATION_CHECKPOINT_MIN_INTERVAL_MS,
+    5 * 60 * 1000,
+    0,
+    Number.MAX_SAFE_INTEGER,
+    'COLLABORATION_CHECKPOINT_MIN_INTERVAL_MS',
+  );
+  const checkpointInactivityMs = parseInteger(
+    env.COLLABORATION_CHECKPOINT_INACTIVITY_MS,
+    2 * 60 * 1000,
+    1,
+    Number.MAX_SAFE_INTEGER,
+    'COLLABORATION_CHECKPOINT_INACTIVITY_MS',
+  );
+  const checkpointSignificantChanges = parseInteger(
+    env.COLLABORATION_CHECKPOINT_SIGNIFICANT_CHANGES,
+    20,
+    1,
+    Number.MAX_SAFE_INTEGER,
+    'COLLABORATION_CHECKPOINT_SIGNIFICANT_CHANGES',
+  );
+  const checkpointSignificantBytes = parseInteger(
+    env.COLLABORATION_CHECKPOINT_SIGNIFICANT_BYTES,
+    8 * 1024,
+    1,
+    Number.MAX_SAFE_INTEGER,
+    'COLLABORATION_CHECKPOINT_SIGNIFICANT_BYTES',
+  );
+  const checkpointDebounceMs = parseInteger(
+    env.COLLABORATION_CHECKPOINT_DEBOUNCE_MS,
+    1000,
+    0,
+    Number.MAX_SAFE_INTEGER,
+    'COLLABORATION_CHECKPOINT_DEBOUNCE_MS',
+  );
 
   if (!supabaseUrl) {
     throw new Error('SUPABASE_URL is required for JWT verification');
@@ -88,6 +129,11 @@ export function loadConfigFromEnv(
     host,
     revalidationIntervalMs,
     shutdownTimeoutMs,
+    checkpointMinIntervalMs,
+    checkpointInactivityMs,
+    checkpointSignificantChanges,
+    checkpointSignificantBytes,
+    checkpointDebounceMs,
   };
 }
 
@@ -105,6 +151,7 @@ export async function createCollaborationServer(
   });
 
   let persistence: ReturnType<typeof configurePersistence> | null = null;
+  let checkpointEngine: CheckpointEngine | null = null;
   if (config.supabaseServiceRoleKey) {
     persistence = configurePersistence({
       supabaseUrl: config.supabaseUrl,
@@ -112,6 +159,19 @@ export async function createCollaborationServer(
     }, {
       shutdownTimeoutMs: config.shutdownTimeoutMs,
       fetchImpl: options.fetchImpl,
+    });
+    checkpointEngine = new CheckpointEngine({
+      dataSource: new SupabaseCheckpointDataSource(
+        config.supabaseUrl,
+        config.supabaseServiceRoleKey,
+        options.fetchImpl ?? fetch,
+        (projectId, fileId) => persistence?.getDocumentText(projectId, fileId) ?? null,
+      ),
+      minCheckpointIntervalMs: config.checkpointMinIntervalMs,
+      inactivityMs: config.checkpointInactivityMs,
+      significantChangeCount: config.checkpointSignificantChanges,
+      significantChangeBytes: config.checkpointSignificantBytes,
+      debounceMs: config.checkpointDebounceMs,
     });
   }
 
@@ -134,6 +194,7 @@ export async function createCollaborationServer(
     authorization,
     revalidationIntervalMs: config.revalidationIntervalMs,
     persistence,
+    checkpointEngine,
   });
 }
 

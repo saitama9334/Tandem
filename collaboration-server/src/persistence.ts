@@ -285,6 +285,20 @@ export class DocumentPersistence {
   }
 
   /**
+   * Return the current authoritative text for a collaborative document when its
+   * room is loaded. Used by the checkpoint engine to avoid stale legacy content.
+   */
+  getDocumentText(projectId: string, fileId: string): string | null {
+    const state = this.rooms.get(roomName(projectId, fileId));
+    if (!state || state.status !== 'ok') return null;
+    try {
+      return state.doc.getText('content').toString();
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Resolve only after the server has durable evidence for all local updates
    * accepted before this probe. A WebSocket sync alone never resolves this.
    */

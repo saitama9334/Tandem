@@ -15,6 +15,7 @@ import {
   type DurabilityAck,
   type ShutdownReport,
 } from './persistence.js';
+import type { CheckpointEngine } from './checkpoints.js';
 import {
   AuthorizationService,
   type AuthorizationResult,
@@ -123,6 +124,8 @@ export interface LocalServerOptions {
   revalidationIntervalMs?: number;
   /** Optional durable persistence adapter. */
   persistence?: DocumentPersistence | null;
+  /** Optional automatic checkpoint engine. */
+  checkpointEngine?: CheckpointEngine | null;
 }
 
 export interface StartedLocalServer {
@@ -164,6 +167,7 @@ export async function startLocalServer(
   const injected = options.server;
   const revalidationIntervalMs = options.revalidationIntervalMs ?? 0;
   const persistence = options.persistence ?? null;
+  const checkpointEngine = options.checkpointEngine ?? null;
 
   // Fail closed: never run collaboration without authentication and
   // authorization configured.
@@ -256,7 +260,7 @@ export async function startLocalServer(
     };
 
     const setup = identity.editable
-      ? setupEditableWSConnection(persistence, identity, conn, request, onClosed)
+      ? setupEditableWSConnection(persistence, identity, conn, request, onClosed, checkpointEngine)
       : setupReadOnlyWSConnection(persistence, identity, conn, request, onClosed);
 
     void setup.catch((error: unknown) => {
@@ -544,6 +548,7 @@ async function setupEditableWSConnection(
   conn: WS,
   request: IncomingMessage,
   onClosed: (doc: SharedDocument) => void,
+  checkpointEngine: CheckpointEngine | null = null,
 ): Promise<void> {
   const room = roomName(identity.projectId, identity.fileId);
   const doc = getYDoc(room, true) as SharedDocument;
@@ -577,6 +582,23 @@ async function setupEditableWSConnection(
     }
   }, 30000);
   pingInterval.unref?.();
+
+  if (checkpointEngine) {
+    const docUpdateHandler = (update: Uint8Array, origin: unknown): void => {
+      if (origin !== conn) return;
+      checkpointEngine.recordEdit(identity.projectId, identity.userId, {
+        count: 1,
+        bytes: update.byteLength,
+      });
+    };
+    doc.on('update', docUpdateHandler);
+    conn.on('close', () => {
+      doc.off('update', docUpdateHandler);
+      void checkpointEngine.completeSession(identity.projectId, identity.userId).catch(() => {
+        // Checkpoint failures must not break connection handling.
+      });
+    });
+  }
 
   conn.on('close', () => {
     removeDocumentConnection(doc, conn);

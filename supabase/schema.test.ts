@@ -494,3 +494,45 @@ describe('supabase/schema.sql — Phase 10.1 version history foundation', () => 
     expect(schema).toContain('grant select, insert, update, delete on table public.version_restore_events to service_role');
   });
 });
+
+describe('supabase/schema.sql — Phase 10.2 automatic checkpoint RPC', () => {
+  it('creates the checkpoint RPC', () => {
+    expect(schema).toContain('create or replace function public.create_project_checkpoint(');
+  });
+
+  it('runs as SECURITY DEFINER with a fixed search path', () => {
+    const start = schema.indexOf('create or replace function public.create_project_checkpoint(');
+    const end = schema.indexOf('$$;', start) + 3;
+    const block = schema.slice(start, end);
+    expect(block).toContain('security definer');
+    expect(block).toContain("set search_path = public, pg_temp");
+  });
+
+  it('serializes checkpoint creation with a project advisory lock', () => {
+    expect(schema).toContain("pg_advisory_xact_lock(hashtext('project_checkpoint:' || p_project_id::text))");
+  });
+
+  it('stores a checkpoint version and its file snapshots', () => {
+    expect(schema).toContain("insert into public.project_versions (");
+    expect(schema).toContain("'checkpoint', null, coalesce(p_description, '')");
+    expect(schema).toContain("insert into public.project_version_files (");
+    expect(schema).toContain("encode(digest(v_content, 'sha256'), 'hex')");
+  });
+
+  it('prevents duplicate checkpoints with identical file content', () => {
+    expect(schema).toContain("v_duplicate boolean;");
+    expect(schema).toContain("'status', 'duplicate'");
+  });
+
+  it('links checkpoint files to a collaborative snapshot when provided', () => {
+    expect(schema).toContain("collaborative_snapshot_id");
+    expect(schema).toContain("select 1 from public.collaborative_document_snapshots s");
+  });
+
+  it('revokes browser access to the checkpoint RPC', () => {
+    expect(schema).toContain('revoke all on function public.create_project_checkpoint(uuid, uuid, text, jsonb) from public');
+    expect(schema).toContain('revoke all on function public.create_project_checkpoint(uuid, uuid, text, jsonb) from anon');
+    expect(schema).toContain('revoke all on function public.create_project_checkpoint(uuid, uuid, text, jsonb) from authenticated');
+    expect(schema).toContain('grant execute on function public.create_project_checkpoint(uuid, uuid, text, jsonb) to service_role');
+  });
+});

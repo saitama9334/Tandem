@@ -3324,4 +3324,199 @@ begin
 end;
 $$;
 
+-- =========================================================
+-- Phase 10.2: automatic project checkpoint RPC
+-- =========================================================
+-- Trusted server-side creation of a project checkpoint. The function stores
+-- one consistent project version and all of its file snapshots in one
+-- transaction. Direct browser access is not allowed.
+
+create or replace function public.create_project_checkpoint(
+  p_project_id uuid,
+  p_created_by uuid,
+  p_description text default '',
+  p_files jsonb default '[]'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_project_exists boolean;
+  v_role text;
+  v_file jsonb;
+  v_path text;
+  v_content text;
+  v_language text;
+  v_file_id uuid;
+  v_snapshot_id uuid;
+  v_collaborative boolean;
+  v_latest_version_id uuid;
+  v_latest_checkpoint_id uuid;
+  v_duplicate boolean;
+  v_version_id uuid;
+  v_created_at timestamptz;
+  v_count integer := 0;
+  v_hash text;
+  v_paths text[] := array[]::text[];
+begin
+  if p_project_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  select exists (select 1 from public.projects where id = p_project_id) into v_project_exists;
+  if not v_project_exists then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if p_created_by is null then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  v_role := public.project_role(p_project_id, p_created_by);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if jsonb_typeof(p_files) is distinct from 'array' or jsonb_array_length(p_files) = 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if jsonb_array_length(p_files) > 500 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('project_checkpoint:' || p_project_id::text));
+
+  select id into v_latest_version_id
+    from public.project_versions
+   where project_id = p_project_id
+   order by created_at desc, id desc
+   limit 1;
+
+  select id into v_latest_checkpoint_id
+    from public.project_versions
+   where project_id = p_project_id and version_type = 'checkpoint'
+   order by created_at desc, id desc
+   limit 1;
+
+  if v_latest_checkpoint_id is not null then
+    v_duplicate := true;
+    if (select count(*) from public.project_version_files where version_id = v_latest_checkpoint_id) <> jsonb_array_length(p_files) then
+      v_duplicate := false;
+    else
+      for v_file in select * from jsonb_array_elements(p_files) loop
+        v_path := btrim(coalesce(v_file ->> 'path', ''));
+        v_content := coalesce(v_file ->> 'content', '');
+        v_hash := encode(digest(v_content, 'sha256'), 'hex');
+        if not exists (
+          select 1 from public.project_version_files
+           where version_id = v_latest_checkpoint_id
+             and path = v_path
+             and content_sha256 = v_hash
+        ) then
+          v_duplicate := false;
+          exit;
+        end if;
+      end loop;
+    end if;
+
+    if v_duplicate then
+      select created_at into v_created_at from public.project_versions where id = v_latest_checkpoint_id;
+      return jsonb_build_object(
+        'status', 'duplicate',
+        'version_id', v_latest_checkpoint_id,
+        'created_at', v_created_at,
+        'file_count', jsonb_array_length(p_files)
+      );
+    end if;
+  end if;
+
+  insert into public.project_versions (
+    project_id, version_type, title, description, created_by, parent_version_id, restored_from_version_id
+  ) values (
+    p_project_id, 'checkpoint', null, coalesce(p_description, ''), p_created_by, v_latest_version_id, null
+  ) returning id, created_at into v_version_id, v_created_at;
+
+  for v_file in select * from jsonb_array_elements(p_files) loop
+    v_path := btrim(coalesce(v_file ->> 'path', ''));
+    if not public.is_valid_file_path(v_path) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    if v_path = any(v_paths) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    v_paths := array_append(v_paths, v_path);
+
+    v_content := coalesce(v_file ->> 'content', '');
+    if octet_length(v_content) > 524288 then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+
+    v_language := coalesce(nullif(v_file ->> 'language', ''), public.file_language_for_path(v_path));
+
+    begin
+      v_file_id := nullif(v_file ->> 'file_id', '')::uuid;
+    exception when invalid_text_representation then
+      return jsonb_build_object('status', 'invalid_input');
+    end;
+
+    if v_file_id is not null then
+      if not exists (select 1 from public.project_files where id = v_file_id and project_id = p_project_id) then
+        return jsonb_build_object('status', 'invalid_input');
+      end if;
+    end if;
+
+    v_collaborative := coalesce((v_file ->> 'is_collaborative')::boolean, false);
+
+    begin
+      v_snapshot_id := nullif(v_file ->> 'collaborative_snapshot_id', '')::uuid;
+    exception when invalid_text_representation then
+      return jsonb_build_object('status', 'invalid_input');
+    end;
+
+    if v_snapshot_id is not null then
+      if v_file_id is null or not exists (
+        select 1 from public.collaborative_document_snapshots s
+         where s.id = v_snapshot_id and s.file_id = v_file_id
+      ) then
+        return jsonb_build_object('status', 'invalid_input');
+      end if;
+    end if;
+
+    begin
+      insert into public.project_version_files (
+        version_id, file_id, path, language, content, content_sha256, byte_size, is_collaborative, collaborative_snapshot_id
+      ) values (
+        v_version_id, v_file_id, v_path, v_language, v_content,
+        encode(digest(v_content, 'sha256'), 'hex'), octet_length(v_content), v_collaborative, v_snapshot_id
+      );
+    exception when unique_violation then
+      return jsonb_build_object('status', 'invalid_input');
+    end;
+
+    v_count := v_count + 1;
+  end loop;
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'version_id', v_version_id,
+    'created_at', v_created_at,
+    'file_count', v_count
+  );
+end;
+$$;
+
+revoke all on function public.create_project_checkpoint(uuid, uuid, text, jsonb) from public;
+revoke all on function public.create_project_checkpoint(uuid, uuid, text, jsonb) from anon;
+revoke all on function public.create_project_checkpoint(uuid, uuid, text, jsonb) from authenticated;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant execute on function public.create_project_checkpoint(uuid, uuid, text, jsonb) to service_role;
+  end if;
+end;
+$$;
+
 notify pgrst, 'reload schema';

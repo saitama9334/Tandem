@@ -37,3 +37,12 @@ export {
   type PersistenceLifecycleHandler,
   type ShutdownReport,
 } from './persistence.js';
+export {
+  CheckpointEngine,
+  SupabaseCheckpointDataSource,
+  type CheckpointDataSource,
+  type CheckpointEngineOptions,
+  type CheckpointFile,
+  type CheckpointResult,
+  type CheckpointVersion,
+} from './checkpoints.js';
