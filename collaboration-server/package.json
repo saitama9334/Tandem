@@ -1,0 +1,25 @@
+{
+  "name": "collaboration-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tandem Phase 9.3 Milestone A: Yjs 13 collaboration engine and local test infrastructure. This package is a standalone collaboration foundation, not part of the React frontend build.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@y/websocket-server": "0.1.1",
+    "ws": "8.19.0",
+    "y-protocols": "1.0.7",
+    "y-websocket": "3.1.0",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.12",
+    "@types/ws": "^8.5.13",
+    "typescript": "5.7.2",
+    "vitest": "5.1.2"
+  }
+}
