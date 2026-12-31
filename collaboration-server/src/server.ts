@@ -1,6 +1,6 @@
 import { createServer as createHttpServer } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { setupWSConnection, getYDoc } from '@y/websocket-server/utils';
+import { docs, getYDoc } from '@y/websocket-server/utils';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import * as syncProtocol from 'y-protocols/sync';
@@ -8,6 +8,13 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import * as number from 'lib0/number';
 import type { Server } from 'node:http';
 import { Auth, AuthVerificationError, AuthAuthorizationError, type VerifiedJwt } from './auth.js';
+import {
+  roomName,
+  parseRoomName,
+  type DocumentPersistence,
+  type DurabilityAck,
+  type ShutdownReport,
+} from './persistence.js';
 import {
   AuthorizationService,
   type AuthorizationResult,
@@ -22,6 +29,10 @@ import type { WebSocket as WS } from 'ws';
 
 const messageSync = 0;
 const messageAwareness = 1;
+const messageDurabilityProbe = 4;
+const messageDurabilityAck = 5;
+
+const SHUTDOWN_DEFAULT_REPORT: ShutdownReport = { flushed: true, outstanding: 0, rooms: 0 };
 
 /**\n * Connection registry for active collaboration connections.\n *\n * This enables server-side enforcement of viewer read-only restrictions at\n * the Yjs protocol level, not just at connection time.\n */
 export interface ConnectionRegistry {
@@ -86,6 +97,11 @@ interface ConnectionSession extends AuthorizedSession {
   conn: WS;
 }
 
+type SharedDocument = ReturnType<typeof getYDoc> & {
+  whenInitialized?: Promise<void>;
+  conns: Map<unknown, Set<number>>;
+};
+
 // At runtime, the socket passed by http.Server during upgrade is a net.Socket.
 // TypeScript's typed event handlers may widen it to Duplex; we assert it here.
 function upgradeSocket(socket: Duplex): Socket {
@@ -105,6 +121,8 @@ export interface LocalServerOptions {
    * authorization service. 0 or undefined disables periodic revalidation.
    */
   revalidationIntervalMs?: number;
+  /** Optional durable persistence adapter. */
+  persistence?: DocumentPersistence | null;
 }
 
 export interface StartedLocalServer {
@@ -112,7 +130,7 @@ export interface StartedLocalServer {
   baseUrl: string;
   host: string;
   port: number;
-  close(): Promise<void>;
+  close(): Promise<ShutdownReport>;
 }
 
 /**\n * Build the full WebSocket URL for a given room.\n *\n * The `y-websocket` client appends the room name to the base URL as a path.\n */
@@ -126,6 +144,9 @@ export const CLOSE_CODE_UNAUTHORIZED = 4401;
 export const CLOSE_CODE_FORBIDDEN = 4403;
 export const CLOSE_CODE_NOT_FOUND = 4404;
 export const CLOSE_CODE_CONFLICT = 4409;
+export const CLOSE_CODE_RECOVERY_REQUIRED = 4412;
+export const CLOSE_CODE_OVERLOAD = 4429;
+export const CLOSE_CODE_PERSISTENCE_UNAVAILABLE = 4503;
 
 /**\n * Reason sent on rejected collaboration connections.\n *\n * These are intentionally generic in production to avoid leaking project or\n * file existence. They are more specific in tests.\n */
 export const CLOSE_REASON_UNAUTHORIZED = 'unauthorized';
@@ -142,6 +163,7 @@ export async function startLocalServer(
   const authorization = options.authorization;
   const injected = options.server;
   const revalidationIntervalMs = options.revalidationIntervalMs ?? 0;
+  const persistence = options.persistence ?? null;
 
   // Fail closed: never run collaboration without authentication and
   // authorization configured.
@@ -151,6 +173,8 @@ export async function startLocalServer(
 
   const registry = new InMemoryConnectionRegistry();
   const sessions = new Map<WS, ConnectionSession>();
+  const evictionTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let shuttingDown = false;
 
   const server = injected?.httpServer ?? createHttpServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -158,6 +182,60 @@ export async function startLocalServer(
   });
 
   const wss = injected?.wss ?? new WebSocketServer({ noServer: true });
+
+  const scheduleEviction = (projectId: string, fileId: string, doc: SharedDocument): void => {
+    if (!persistence || shuttingDown) return;
+    const room = roomName(projectId, fileId);
+    if (evictionTimers.has(room)) return;
+    const timer = setTimeout(() => {
+      evictionTimers.delete(room);
+      if (shuttingDown || doc.conns.size > 0) return;
+      void persistence.evictRoom(projectId, fileId).then((evicted) => {
+        if (!evicted || shuttingDown || doc.conns.size > 0) return;
+        docs.delete(room);
+        try {
+          doc.destroy();
+        } catch {
+          // Already destroyed.
+        }
+      });
+    }, 200);
+    timer.unref?.();
+    evictionTimers.set(room, timer);
+  };
+
+  const closeRoomConnections = (
+    room: string,
+    code: number,
+    reason: string,
+  ): void => {
+    for (const session of Array.from(sessions.values())) {
+      if (roomName(session.identity.projectId, session.identity.fileId) !== room) continue;
+      sessions.delete(session.conn);
+      registry.delete(session.conn);
+      try {
+        session.conn.close(code, reason);
+      } catch {
+        // Socket already closed.
+      }
+    }
+  };
+
+  if (persistence) {
+    persistence.setLifecycleHandler({
+      onRoomBlocked(room, reason) {
+        if (reason === 'overloaded') {
+          closeRoomConnections(room, CLOSE_CODE_OVERLOAD, 'persistence_overloaded');
+        } else if (reason === 'deleted') {
+          closeRoomConnections(room, CLOSE_CODE_NOT_FOUND, CLOSE_REASON_NOT_FOUND);
+        } else if (reason === 'recovery') {
+          closeRoomConnections(room, CLOSE_CODE_RECOVERY_REQUIRED, 'recovery_required');
+        } else {
+          closeRoomConnections(room, CLOSE_CODE_PERSISTENCE_UNAVAILABLE, 'persistence_unavailable');
+        }
+      },
+    });
+  }
 
   wss.on('connection', (conn, request) => {
     const identity = registry.get(conn);
@@ -171,12 +249,27 @@ export async function startLocalServer(
       registry.delete(conn);
     });
 
-    if (identity.editable) {
-      setupEditableWSConnection(registry, conn, request);
-      return;
-    }
+    const onClosed = (doc: SharedDocument): void => {
+      if (doc.conns.size === 0) {
+        scheduleEviction(identity.projectId, identity.fileId, doc);
+      }
+    };
 
-    setupReadOnlyWSConnection(registry, conn, request);
+    const setup = identity.editable
+      ? setupEditableWSConnection(persistence, identity, conn, request, onClosed)
+      : setupReadOnlyWSConnection(persistence, identity, conn, request, onClosed);
+
+    void setup.catch((error: unknown) => {
+      console.error(JSON.stringify({
+        event: 'collaboration_connection_setup_failed',
+        reason: error instanceof Error ? error.message : 'unknown',
+      }));
+      try {
+        conn.close(CLOSE_CODE_PERSISTENCE_UNAVAILABLE, 'persistence_unavailable');
+      } catch {
+        // Socket already closed.
+      }
+    });
   });
 
   server.on('upgrade', (request, socket, head) => {
@@ -309,17 +402,43 @@ export async function startLocalServer(
     baseUrl: `ws://${host}:${actualPort}`,
     host,
     port: actualPort,
-    async close() {
+    async close(): Promise<ShutdownReport> {
+      shuttingDown = true;
       if (revalidationTimer) {
         clearInterval(revalidationTimer);
       }
+      if (persistence) persistence.setLifecycleHandler(null);
+      for (const timer of evictionTimers.values()) clearTimeout(timer);
+      evictionTimers.clear();
+
+      for (const client of wss.clients) {
+        try {
+          client.close(1001, 'server_shutdown');
+        } catch {
+          // Socket already closed.
+        }
+      }
+      const forceCloseTimer = setTimeout(() => {
+        for (const client of wss.clients) {
+          try {
+            client.terminate();
+          } catch {
+            // Socket already closed.
+          }
+        }
+      }, 1000);
+      forceCloseTimer.unref?.();
       wss.close();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => {
-          if (error) reject(error);
+          if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
           else resolve();
         });
       });
+      clearTimeout(forceCloseTimer);
+
+      if (!persistence) return SHUTDOWN_DEFAULT_REPORT;
+      return persistence.flushAll();
     },
   };
 }
@@ -419,8 +538,201 @@ function closeCodeFor(error: unknown): number {
   return CLOSE_CODE_UNAUTHORIZED;
 }
 
-function setupEditableWSConnection(registry: ConnectionRegistry, conn: WS, request: IncomingMessage): void {
-  setupWSConnection(conn, request);
+async function setupEditableWSConnection(
+  persistence: DocumentPersistence | null,
+  identity: AuthorizationIdentity,
+  conn: WS,
+  request: IncomingMessage,
+  onClosed: (doc: SharedDocument) => void,
+): Promise<void> {
+  const room = roomName(identity.projectId, identity.fileId);
+  const doc = getYDoc(room, true) as SharedDocument;
+  await doc.whenInitialized;
+
+  if (isRoomBlocked(persistence, identity, conn, room, doc)) return;
+
+  conn.binaryType = 'arraybuffer';
+  doc.conns.set(conn, new Set());
+
+  conn.on('message', (message: unknown) => {
+    handleEditableWSMessage(doc, conn, message);
+  });
+  conn.on('message', (message: unknown) => {
+    handleDurabilityProbeFrame(persistence, identity, conn, message);
+  });
+
+  let pongReceived = true;
+  const pingInterval = setInterval(() => {
+    if (!pongReceived) {
+      closeDocumentConnection(doc, conn, room);
+      clearInterval(pingInterval);
+    } else if (doc.conns.has(conn)) {
+      pongReceived = false;
+      try {
+        conn.ping();
+      } catch {
+        closeDocumentConnection(doc, conn, room);
+        clearInterval(pingInterval);
+      }
+    }
+  }, 30000);
+  pingInterval.unref?.();
+
+  conn.on('close', () => {
+    removeDocumentConnection(doc, conn);
+    clearInterval(pingInterval);
+    onClosed(doc);
+  });
+  conn.on('pong', () => {
+    pongReceived = true;
+  });
+
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageSync);
+  syncProtocol.writeSyncStep1(encoder, doc);
+  send(conn, encoding.toUint8Array(encoder));
+
+  const awarenessStates = doc.awareness.getStates();
+  if (awarenessStates.size > 0) {
+    const awarenessEncoder = encoding.createEncoder();
+    encoding.writeVarUint(awarenessEncoder, messageAwareness);
+    encoding.writeVarUint8Array(
+      awarenessEncoder,
+      awarenessProtocol.encodeAwarenessUpdate(doc.awareness, Array.from(awarenessStates.keys())),
+    );
+    send(conn, encoding.toUint8Array(awarenessEncoder));
+  }
+}
+
+function isRoomBlocked(
+  persistence: DocumentPersistence | null,
+  identity: AuthorizationIdentity,
+  conn: WS,
+  room: string,
+  doc: SharedDocument,
+): boolean {
+  if (!persistence) return false;
+  const status = persistence.getRoomStatus(identity.projectId, identity.fileId);
+  if (status === 'ok') return false;
+
+  const code = status === 'recovery' ? CLOSE_CODE_RECOVERY_REQUIRED : CLOSE_CODE_PERSISTENCE_UNAVAILABLE;
+  const reason = status === 'recovery' ? 'recovery_required' : 'persistence_unavailable';
+  try {
+    conn.close(code, reason);
+  } catch {
+    // Socket already closed.
+  }
+  // Keep an overloaded document in memory: its queued updates may still flush
+  // and must not be replaced by a fresh load while the queue is recovering.
+  if (status !== 'overloaded' && doc.conns.size === 0) {
+    docs.delete(room);
+    try {
+      doc.destroy();
+    } catch {
+      // Already destroyed.
+    }
+  }
+  return true;
+}
+
+function handleEditableWSMessage(doc: SharedDocument, conn: WS, data: unknown): void {
+  try {
+    const bytes = toBytes(data);
+    const encoder = encoding.createEncoder();
+    const decoder = decoding.createDecoder(bytes);
+    const messageType = decoding.readVarUint(decoder);
+    switch (messageType) {
+      case messageSync:
+        encoding.writeVarUint(encoder, messageSync);
+        syncProtocol.readSyncMessage(decoder, encoder, doc, conn);
+        if (encoding.length(encoder) > 1) {
+          send(conn, encoding.toUint8Array(encoder));
+        }
+        break;
+      case messageAwareness:
+        awarenessProtocol.applyAwarenessUpdate(
+          doc.awareness,
+          decoding.readVarUint8Array(decoder),
+          conn,
+        );
+        break;
+      default:
+        // Custom durability frames are handled by a separate listener.
+        break;
+    }
+  } catch {
+    // Ignore malformed frames. The connection stays isolated to this message.
+  }
+}
+
+function handleDurabilityProbeFrame(
+  persistence: DocumentPersistence | null,
+  identity: AuthorizationIdentity,
+  conn: WS,
+  data: unknown,
+): void {
+  let probeId: string | null = null;
+  try {
+    const bytes = toBytes(data);
+    const decoder = decoding.createDecoder(bytes);
+    const messageType = decoding.readVarUint(decoder);
+    if (messageType !== messageDurabilityProbe) return;
+    const payloadBytes = decoding.readVarUint8Array(decoder);
+    const payload = JSON.parse(new TextDecoder().decode(payloadBytes)) as { probeId?: unknown; id?: unknown };
+    if (typeof payload.probeId === 'string' && payload.probeId.length > 0) probeId = payload.probeId;
+    else if (typeof payload.id === 'string' && payload.id.length > 0) probeId = payload.id;
+  } catch {
+    return;
+  }
+  if (!probeId) return;
+  const id = probeId;
+  const respond = (ack: DurabilityAck): void => {
+    sendDurabilityAck(conn, ack);
+  };
+  if (!persistence) {
+    respond({ probeId: id, status: 'unavailable', message: 'durable persistence is not configured' });
+    return;
+  }
+  void persistence
+    .requestDurableAck(identity.projectId, identity.fileId, id)
+    .then(respond)
+    .catch(() => respond({ probeId: id, status: 'failed', message: 'durability probe failed' }));
+}
+
+function sendDurabilityAck(conn: WS, ack: DurabilityAck): void {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageDurabilityAck);
+  encoding.writeVarUint8Array(encoder, new TextEncoder().encode(JSON.stringify(ack)));
+  send(conn, encoding.toUint8Array(encoder));
+}
+
+function toBytes(data: unknown): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return new Uint8Array(data as ArrayBuffer);
+}
+
+function removeDocumentConnection(doc: SharedDocument, conn: WS): void {
+  const controlledIds = doc.conns.get(conn);
+  doc.conns.delete(conn);
+  if (controlledIds) {
+    awarenessProtocol.removeAwarenessStates(doc.awareness, Array.from(controlledIds), null);
+  }
+}
+
+function closeDocumentConnection(doc: SharedDocument, conn: WS, room: string): void {
+  if (doc.conns.has(conn)) {
+    removeDocumentConnection(doc, conn);
+  }
+  try {
+    conn.close();
+  } catch {
+    // Socket already closed.
+  }
+  void room;
 }
 
 /**
@@ -439,9 +751,18 @@ function setupEditableWSConnection(registry: ConnectionRegistry, conn: WS, reque
  *   - send awareness updates.
  * It must NOT apply sync step 2 or document updates that originate from it.
  */
-function setupReadOnlyWSConnection(registry: ConnectionRegistry, conn: WS, request: IncomingMessage): void {
+async function setupReadOnlyWSConnection(
+  persistence: DocumentPersistence | null,
+  identity: AuthorizationIdentity,
+  conn: WS,
+  request: IncomingMessage,
+  onClosed: (doc: SharedDocument) => void,
+): Promise<void> {
   const room = ((request.url ?? '').split('?')[0] || '').slice(1);
-  const doc = getYDoc(room, true);
+  const doc = getYDoc(room, true) as SharedDocument;
+  await doc.whenInitialized;
+
+  if (isRoomBlocked(persistence, identity, conn, room, doc)) return;
 
   doc.conns.set(conn, new Set());
 
@@ -452,11 +773,8 @@ function setupReadOnlyWSConnection(registry: ConnectionRegistry, conn: WS, reque
   });
 
   conn.on('close', () => {
-    const controlledIds = doc.conns.get(conn);
-    doc.conns.delete(conn);
-    if (controlledIds) {
-      awarenessProtocol.removeAwarenessStates(doc.awareness, Array.from(controlledIds), null);
-    }
+    removeDocumentConnection(doc, conn);
+    onClosed(doc);
   });
 
   // Send current state to the read-only client on connect (sync step 1).

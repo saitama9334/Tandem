@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import * as decoding from 'lib0/decoding';
+import * as encoding from 'lib0/encoding';
 import type { UseEditorCollaborationOptions, EditorCollaborationState } from './useEditorCollaboration';
 
 interface FakeProviderLike {
@@ -11,6 +13,9 @@ interface FakeProviderLike {
   options: { awareness: unknown; params: Record<string, string>; disableBc: boolean };
   destroyed: boolean;
   connectCalls: number;
+  messageHandlers: Array<((encoder: unknown, decoder: decoding.Decoder) => void) | undefined>;
+  ws: { readyState: number; send(data: Uint8Array): void } | null;
+  sent: Uint8Array[];
   emit(event: string, ...args: unknown[]): void;
 }
 
@@ -43,6 +48,9 @@ vi.mock('y-websocket', () => {
     options: { awareness: unknown; params: Record<string, string>; disableBc: boolean };
     destroyed = false;
     connectCalls = 0;
+    messageHandlers: Array<((encoder: unknown, decoder: decoding.Decoder) => void) | undefined> = [];
+    sent: Uint8Array[] = [];
+    ws: { readyState: number; send(data: Uint8Array): void } | null = null;
     private handlers = new Map<string, Array<(...args: unknown[]) => void>>();
 
     constructor(
@@ -55,6 +63,12 @@ vi.mock('y-websocket', () => {
       this.room = room;
       this.doc = doc;
       this.options = options;
+      this.ws = {
+        readyState: 1,
+        send: (data: Uint8Array) => {
+          this.sent.push(data);
+        },
+      };
       mocks.providers.push(this);
     }
 
@@ -80,6 +94,22 @@ vi.mock('y-websocket', () => {
 });
 
 import { useEditorCollaboration, INITIAL_SYNC_TIMEOUT_MS } from './useEditorCollaboration';
+
+function lastProbeId(provider: FakeProviderLike): string | null {
+  const frame = provider.sent[provider.sent.length - 1];
+  if (!frame) return null;
+  const decoder = decoding.createDecoder(frame);
+  if (decoding.readVarUint(decoder) !== 4) return null;
+  const payload = JSON.parse(new TextDecoder().decode(decoding.readVarUint8Array(decoder))) as { probeId?: string };
+  return payload.probeId ?? null;
+}
+
+function emitAck(provider: FakeProviderLike, ack: Record<string, unknown>): void {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint8Array(encoder, new TextEncoder().encode(JSON.stringify(ack)));
+  const decoder = decoding.createDecoder(encoding.toUint8Array(encoder));
+  provider.messageHandlers[5]?.(null, decoder);
+}
 
 let latest: EditorCollaborationState | null = null;
 let renders: EditorCollaborationState[] = [];
@@ -218,6 +248,80 @@ describe('useEditorCollaboration session lifecycle', () => {
 
     // The new room with no collaborative content receives the new file seed.
     expect(latest!.binding!.ytext.toString()).toBe('Second file text');
+  });
+
+  it('clears pending durability only when the matching durable acknowledgement arrives', async () => {
+    await mount(baseProps);
+    const provider = mocks.providers[0];
+    act(() => {
+      provider.emit('sync', true);
+    });
+    expect(latest!.status).toBe('live');
+    expect(latest!.durability).toBe('awaiting_durable');
+
+    const baselineProbe = lastProbeId(provider);
+    expect(baselineProbe).not.toBeNull();
+    act(() => {
+      emitAck(provider, { probeId: baselineProbe, status: 'durable', seq: 0 });
+    });
+    expect(latest!.durability).toBe('durably_saved');
+    expect(latest!.durableSeq).toBe(0);
+
+    act(() => {
+      latest!.binding!.ytext.insert(0, 'local edit');
+    });
+    expect(latest!.durability).toBe('awaiting_durable');
+    const editProbe = lastProbeId(provider);
+    expect(editProbe).not.toBeNull();
+    expect(editProbe).not.toBe(baselineProbe);
+
+    // A duplicate or old ack cannot advance the newer pending edit.
+    act(() => {
+      emitAck(provider, { probeId: baselineProbe, status: 'durable', seq: 99 });
+    });
+    expect(latest!.durability).toBe('awaiting_durable');
+
+    act(() => {
+      emitAck(provider, { probeId: editProbe, status: 'failed', message: 'database down' });
+    });
+    expect(latest!.durability).toBe('unavailable');
+
+    // A later edit starts a new probe and a matching durable ack clears it.
+    act(() => {
+      latest!.binding!.ytext.insert(0, 'more');
+    });
+    const retryProbe = lastProbeId(provider);
+    expect(retryProbe).not.toBeNull();
+    act(() => {
+      emitAck(provider, { probeId: retryProbe, status: 'durable', seq: 4 });
+    });
+    expect(latest!.durability).toBe('durably_saved');
+    expect(latest!.durableSeq).toBe(4);
+  });
+
+  it('maps recovery and persistence close codes to explicit blocked states', async () => {
+    await mount(baseProps);
+    const provider = mocks.providers[0];
+    act(() => {
+      provider.emit('sync', true);
+    });
+    expect(latest!.binding).not.toBeNull();
+    act(() => {
+      provider.emit('closed', { code: 4412 });
+    });
+    expect(latest!.status).toBe('recovery_required');
+    expect(latest!.durability).toBe('recovery_required');
+    expect(latest!.binding).toBeNull();
+
+    await rerender({ ...baseProps, fileId: 'file-b' });
+    const providerB = mocks.providers[1];
+    act(() => {
+      providerB.emit('sync', true);
+      providerB.emit('closed', { code: 4503 });
+    });
+    expect(latest!.status).toBe('persistence_unavailable');
+    expect(latest!.durability).toBe('unavailable');
+    expect(latest!.binding).toBeNull();
   });
 
   it('keeps the same document and local edits through a transient reconnect', async () => {

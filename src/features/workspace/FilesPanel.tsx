@@ -131,8 +131,46 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
     members: project.members,
     seedContent: activeFile?.content ?? '',
   });
-  const collabPending = collaboration.status === 'connecting' || collaboration.status === 'unauthorized';
+  const collabActive = collaboration.binding !== null;
+  const collabPending =
+    collaboration.status === 'connecting' ||
+    collaboration.status === 'unauthorized' ||
+    collaboration.status === 'recovery_required' ||
+    collaboration.status === 'persistence_unavailable';
   const readOnlyEditor = !canEdit || tooLarge || collabPending;
+  const durabilityLabel = !canEdit
+    ? 'Read-only'
+    : collaboration.durability === 'pending_sync'
+      ? 'Pending sync'
+      : collaboration.durability === 'awaiting_durable'
+        ? 'Awaiting durable save'
+        : collaboration.durability === 'durably_saved'
+          ? 'Durably saved'
+          : collaboration.durability === 'unavailable'
+            ? 'Durable save unavailable'
+            : collaboration.durability === 'recovery_required'
+              ? 'Recovery required'
+              : collaboration.durability === 'unauthorized'
+                ? 'Access ended'
+                : 'Not connected';
+  const durabilityTone: BadgeTone = !canEdit
+    ? 'neutral'
+    : collaboration.durability === 'pending_sync'
+      ? 'warn'
+      : collaboration.durability === 'awaiting_durable'
+        ? 'info'
+        : collaboration.durability === 'durably_saved'
+          ? 'neutral'
+          : collaboration.durability === 'unavailable' ||
+              collaboration.durability === 'recovery_required' ||
+              collaboration.durability === 'unauthorized'
+            ? 'danger'
+            : 'outline';
+  const showDurabilityBadge =
+    collabActive ||
+    collaboration.durability === 'unavailable' ||
+    collaboration.durability === 'recovery_required' ||
+    collaboration.durability === 'unauthorized';
 
   const deleteInfo = useMemo(() => {
     if (!deleteTarget) return null;
@@ -311,7 +349,7 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
   }
 
   function handleManualSave() {
-    if (!activeBuffer || !canEdit) return;
+    if (!activeBuffer || !canEdit || collabActive) return;
     if (activeBuffer.status === 'conflict') return;
     setActionError(null);
     void api.saveFile(activeBuffer.fileId);
@@ -428,8 +466,12 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
                       status={collaboration.status}
                     />
                     <Badge tone="outline">{activeBuffer.language}</Badge>
-                    <Badge tone={STATUS_TONES[activeBuffer.status]}>{statusLabel(activeBuffer)}</Badge>
-                    {canEdit && (
+                    {showDurabilityBadge ? (
+                      <Badge tone={durabilityTone}>{durabilityLabel}</Badge>
+                    ) : (
+                      <Badge tone={STATUS_TONES[activeBuffer.status]}>{statusLabel(activeBuffer)}</Badge>
+                    )}
+                    {canEdit && !collabActive && (
                       <Button
                         size="sm"
                         variant="secondary"
@@ -476,6 +518,24 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
                   <div className="fx__banner">
                     <Alert tone="warn" title="Live collaboration access ended">
                       Your access to live collaboration for this file has ended. Reopen the file after access is restored.
+                    </Alert>
+                  </div>
+                )}
+
+                {(collaboration.status === 'recovery_required' ||
+                  collaboration.durability === 'recovery_required') && (
+                  <div className="fx__banner">
+                    <Alert tone="danger" title="Recovery required">
+                      The durable collaborative state for this file failed validation. Editing is blocked until a safe recovery is completed. The saved collaborative data has not been replaced with legacy file text.
+                    </Alert>
+                  </div>
+                )}
+
+                {(collaboration.status === 'persistence_unavailable' ||
+                  (collabActive && collaboration.durability === 'unavailable')) && (
+                  <div className="fx__banner">
+                    <Alert tone="warn" title="Durable save is temporarily unavailable">
+                      Your recent changes are not confirmed in durable storage yet. Keep this tab open while the server retries. Do not close the tab or leave until the status shows durably saved.
                     </Alert>
                   </div>
                 )}
@@ -531,7 +591,8 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
                       label={`Editor for ${activeBuffer.path}`}
                       collaboration={collaboration.binding}
                       onChange={(value) => {
-                        if (canEdit) api.setContent(activeBuffer.fileId, value);
+                        if (collabActive) api.setCollaborativeContent(activeBuffer.fileId, value);
+                        else if (canEdit) api.setContent(activeBuffer.fileId, value);
                         else api.setReadOnlyContent(activeBuffer.fileId, value);
                       }}
                       onSave={handleManualSave}
@@ -541,19 +602,33 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
 
                 <div className="fx__foot">
                   <span>
-                    {canEdit
-                      ? activeBuffer.status === 'saved'
-                        ? activeBuffer.lastSavedAt
-                          ? `Saved at ${formatTime(activeBuffer.lastSavedAt)}`
-                          : 'Saved'
-                        : activeBuffer.status === 'saving'
-                          ? 'Saving to the server…'
-                          : activeBuffer.status === 'error'
-                            ? 'Not saved'
-                            : activeBuffer.status === 'conflict'
+                    {!canEdit
+                      ? 'Read-only'
+                      : collabActive
+                        ? collaboration.durability === 'durably_saved'
+                          ? collaboration.durableSeq !== null
+                            ? `Durably saved at version ${collaboration.durableSeq}`
+                            : 'Durably saved'
+                          : collaboration.durability === 'pending_sync'
+                            ? 'Local changes are waiting to sync'
+                            : collaboration.durability === 'awaiting_durable'
+                              ? 'Awaiting durable save…'
+                              : collaboration.durability === 'unavailable'
+                                ? 'Not confirmed in durable storage'
+                                : collaboration.durability === 'recovery_required'
+                                  ? 'Recovery required — editing blocked'
+                                  : 'Collaborative editing active'
+                        : activeBuffer.status === 'saved'
+                          ? activeBuffer.lastSavedAt
+                            ? `Saved at ${formatTime(activeBuffer.lastSavedAt)}`
+                            : 'Saved'
+                          : activeBuffer.status === 'saving'
+                            ? 'Saving to the server…'
+                            : activeBuffer.status === 'error'
                               ? 'Not saved'
-                              : 'Autosave runs shortly after you stop typing'
-                      : 'Read-only'}
+                              : activeBuffer.status === 'conflict'
+                                ? 'Not saved'
+                                : 'Autosave runs shortly after you stop typing'}
                   </span>
                   <span className="ws__statusbar-spacer" />
                   <span>{canEdit ? 'Ctrl+S or Cmd+S saves now' : 'Viewer access'}</span>

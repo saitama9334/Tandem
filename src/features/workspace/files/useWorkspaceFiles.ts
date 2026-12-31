@@ -175,8 +175,38 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
   const setReadOnlyContent = useCallback(
     (fileId: string, content: string) => {
       setBuffer(fileId, (buffer) => {
-        if (buffer.content === content) return buffer;
-        return { ...buffer, content, savedContent: content, status: 'saved', error: null };
+        if (buffer.content === content && !buffer.collaborative) return buffer;
+        return {
+          ...buffer,
+          content,
+          savedContent: content,
+          status: 'saved',
+          error: null,
+          conflict: null,
+          collaborative: false,
+        };
+      });
+    },
+    [setBuffer],
+  );
+
+  /**
+   * Mirror collaborative Yjs text into the open buffer without treating it as
+   * a legacy file save. Legacy autosave must not compete with durable Yjs state.
+   */
+  const setCollaborativeContent = useCallback(
+    (fileId: string, content: string) => {
+      setBuffer(fileId, (buffer) => {
+        if (buffer.content === content && buffer.collaborative) return buffer;
+        return {
+          ...buffer,
+          content,
+          savedContent: content,
+          status: 'saved',
+          error: null,
+          conflict: null,
+          collaborative: true,
+        };
       });
     },
     [setBuffer],
@@ -186,6 +216,8 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
     async (fileId: string, options: { overwrite?: boolean } = {}): Promise<boolean> => {
       const buffer = buffersRef.current[fileId];
       if (!buffer) return true;
+      // Collaborative files are persisted through Yjs, never save_file.
+      if (buffer.collaborative) return true;
       if (!canEditRef.current) return false;
       if (buffer.status === 'conflict' && !options.overwrite) return false;
       if (buffer.status === 'saved' && !isDirty(buffer)) return true;
@@ -643,6 +675,7 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
     selectTab: setActiveId,
     setContent,
     setReadOnlyContent,
+    setCollaborativeContent,
     saveFile,
     reloadFromServer,
     overwriteWithMine,

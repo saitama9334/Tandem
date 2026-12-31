@@ -2,6 +2,7 @@ import { createAuth, type AuthOptions } from './auth.js';
 import { AuthorizationService } from './authorization.js';
 import { SupabaseAuthorizationDataSource } from './supabase-data.js';
 import { startLocalServer, type StartedLocalServer } from './server.js';
+import { configurePersistence } from './persistence.js';
 
 /**
  * Production wiring for the collaboration server.
@@ -17,16 +18,20 @@ import { startLocalServer, type StartedLocalServer } from './server.js';
  * - HOST: listen host. Defaults to "localhost".
  * - COLLABORATION_REVALIDATION_INTERVAL_MS: periodic session revalidation
  *   interval in milliseconds. Defaults to 15000.
+ * - COLLABORATION_SHUTDOWN_TIMEOUT_MS: maximum graceful flush time in
+ *   milliseconds. Defaults to 5000.
  */
 
 export interface CollaborationServerConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
+  supabaseServiceRoleKey?: string;
   jwtAudience: string | string[];
   jwtIssuer?: string;
   port: number;
   host: string;
   revalidationIntervalMs: number;
+  shutdownTimeoutMs: number;
 }
 
 export interface CollaborationServerEnvOptions {
@@ -43,6 +48,7 @@ export function loadConfigFromEnv(
 ): CollaborationServerConfig {
   const supabaseUrl = firstNonEmpty(env.SUPABASE_URL, env.VITE_SUPABASE_URL);
   const supabaseAnonKey = firstNonEmpty(env.SUPABASE_ANON_KEY, env.VITE_SUPABASE_ANON_KEY);
+  const supabaseServiceRoleKey = firstNonEmpty(env.SUPABASE_SERVICE_ROLE_KEY);
   const jwtAudience = firstNonEmpty(env.SUPABASE_JWT_AUDIENCE) ?? 'authenticated';
   const jwtIssuer = firstNonEmpty(env.SUPABASE_JWT_ISSUER);
   const port = parseInteger(env.PORT, 1234, 0, 65535, 'PORT');
@@ -53,6 +59,13 @@ export function loadConfigFromEnv(
     0,
     Number.MAX_SAFE_INTEGER,
     'COLLABORATION_REVALIDATION_INTERVAL_MS',
+  );
+  const shutdownTimeoutMs = parseInteger(
+    env.COLLABORATION_SHUTDOWN_TIMEOUT_MS,
+    5000,
+    1,
+    Number.MAX_SAFE_INTEGER,
+    'COLLABORATION_SHUTDOWN_TIMEOUT_MS',
   );
 
   if (!supabaseUrl) {
@@ -68,11 +81,13 @@ export function loadConfigFromEnv(
   return {
     supabaseUrl,
     supabaseAnonKey,
+    supabaseServiceRoleKey,
     jwtAudience,
     jwtIssuer,
     port,
     host,
     revalidationIntervalMs,
+    shutdownTimeoutMs,
   };
 }
 
@@ -88,6 +103,17 @@ export async function createCollaborationServer(
     jwksFetcher: options.jwksFetcher,
     jwksUrl: options.jwksUrl,
   });
+
+  let persistence: ReturnType<typeof configurePersistence> | null = null;
+  if (config.supabaseServiceRoleKey) {
+    persistence = configurePersistence({
+      supabaseUrl: config.supabaseUrl,
+      serviceRoleKey: config.supabaseServiceRoleKey,
+    }, {
+      shutdownTimeoutMs: config.shutdownTimeoutMs,
+      fetchImpl: options.fetchImpl,
+    });
+  }
 
   const dataSource = new SupabaseAuthorizationDataSource({
     supabaseUrl: config.supabaseUrl,
@@ -107,6 +133,7 @@ export async function createCollaborationServer(
     auth,
     authorization,
     revalidationIntervalMs: config.revalidationIntervalMs,
+    persistence,
   });
 }
 

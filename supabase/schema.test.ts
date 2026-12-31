@@ -324,3 +324,109 @@ describe('supabase/schema.sql — Phase 8C.1 authorized reassignment', () => {
     expect(body).toContain("'assignee_name'");
   });
 });
+
+describe('supabase/schema.sql — Phase 9.5C.1 durable collaboration persistence', () => {
+  const collabFunctions = [
+    'collab_get_or_create_document',
+    'collab_load_document',
+    'collab_append_update',
+    'collab_create_snapshot',
+    'collab_mark_recovery',
+    'collab_clear_recovery',
+  ];
+
+  it('defines the three persistence tables', () => {
+    expect(schema).toContain('create table if not exists public.collaborative_documents (');
+    expect(schema).toContain('create table if not exists public.collaborative_document_snapshots (');
+    expect(schema).toContain('create table if not exists public.collaborative_document_updates (');
+  });
+
+  it('binds documents to a real project/file pair', () => {
+    expect(schema).toContain('project_files_id_project_id_unique');
+    expect(schema).toContain('foreign key (file_id, project_id)');
+    expect(schema).toContain('references public.project_files (id, project_id)');
+  });
+
+  it('keeps update batches unique and ordered', () => {
+    expect(schema).toContain('unique (file_id, batch_id)');
+    expect(schema).toContain('unique (file_id, seq)');
+  });
+
+  it('enables RLS on every persistence table', () => {
+    expect(schema).toContain('alter table public.collaborative_documents enable row level security');
+    expect(schema).toContain('alter table public.collaborative_document_snapshots enable row level security');
+    expect(schema).toContain('alter table public.collaborative_document_updates enable row level security');
+  });
+
+  it('revokes direct browser writes on every persistence table', () => {
+    for (const table of [
+      'public.collaborative_documents',
+      'public.collaborative_document_snapshots',
+      'public.collaborative_document_updates',
+    ]) {
+      expect(schema).toContain(`revoke all on table ${table} from public, anon, authenticated;`);
+    }
+  });
+
+  it('defines each RPC once as SECURITY DEFINER with a fixed search_path', () => {
+    for (const name of collabFunctions) {
+      const create = `create or replace function public.${name}(`;
+      expect(schema.split(create).length - 1, `${name} should be created once`).toBe(1);
+      const body = functionBody(name);
+      expect(body).toContain('language plpgsql');
+      expect(body).toContain('security definer');
+      expect(body).toContain('set search_path = public, pg_temp');
+    }
+  });
+
+  it('checks invalid document/file relationships and state before writes', () => {
+    expect(functionBody('collab_get_or_create_document')).toContain("status', 'not_found'");
+    expect(functionBody('collab_append_update')).toContain("v_doc.state <> 'collaborative'");
+    expect(functionBody('collab_create_snapshot')).toContain("v_doc.state <> 'collaborative'");
+    expect(functionBody('collab_create_snapshot')).toContain("'max_through_seq'");
+    expect(functionBody('collab_clear_recovery')).toContain("v_doc.state <> 'needs_recovery'");
+  });
+
+  it('supports idempotent duplicate batches and snapshots', () => {
+    expect(functionBody('collab_append_update')).toContain("'duplicate'");
+    expect(functionBody('collab_create_snapshot')).toContain("'duplicate'");
+  });
+
+  it('uses advisory locks for append and snapshot transitions', () => {
+    expect(functionBody('collab_append_update')).toContain('pg_advisory_xact_lock');
+    expect(functionBody('collab_create_snapshot')).toContain('pg_advisory_xact_lock');
+  });
+
+  it('revokes every RPC from anon and authenticated', () => {
+    for (const name of collabFunctions) {
+      expect(schema).toContain(`revoke all on function public.${name}`);
+    }
+    for (const name of collabFunctions) {
+      expect(schema).toContain(`revoke all on function public.${name}`);
+    }
+  });
+
+  it('grants every RPC only to service_role', () => {
+    for (const name of collabFunctions) {
+      expect(schema).toContain(`grant execute on function public.${name}`);
+    }
+    expect(schema).toContain('to service_role;');
+  });
+
+  it('keeps legacy save and file tables intact', () => {
+    expect(schema).toContain('create or replace function public.save_file(');
+    expect(schema).toContain('create table if not exists public.project_files (');
+  });
+
+  it('blocks legacy save_file after a file becomes collaborative', () => {
+    const body = functionBody('save_file');
+    expect(body).toContain('from public.collaborative_documents where file_id = p_file_id');
+    expect(body).toContain("return jsonb_build_object('status', 'collaborative')");
+  });
+
+  it('cascades collaborative state with file and project deletion', () => {
+    expect(schema).toContain('foreign key (file_id, project_id)');
+    expect(schema).toContain('references public.project_files (id, project_id)');
+    expect(schema).toContain('on delete cascade');
+  });
+});

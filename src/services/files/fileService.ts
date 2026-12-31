@@ -67,6 +67,9 @@ function mapStatus(status: string | undefined, fallback: string): AsyncResult<ne
   if (status === 'not_found') {
     return serviceFail('not_found', 'This file or folder no longer exists. Reload the workspace.');
   }
+  if (status === 'collaborative') {
+    return serviceFail('conflict', 'This file uses live collaboration. Its changes save through the collaboration server.');
+  }
   if (status === 'exists') {
     return serviceFail('conflict', 'A file or folder with this name already exists.');
   }

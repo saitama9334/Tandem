@@ -44,6 +44,12 @@ export function CollaboratorsInFile({
       {collaborators.length === 0 && status === 'unauthorized' && (
         <span className="fx__collab-status">Collaboration access ended</span>
       )}
+      {collaborators.length === 0 && status === 'persistence_unavailable' && (
+        <span className="fx__collab-status">Durable save unavailable</span>
+      )}
+      {collaborators.length === 0 && status === 'recovery_required' && (
+        <span className="fx__collab-status">Recovery required</span>
+      )}
       {collaborators.length > 0 && status === 'reconnecting' && (
         <span className="fx__collab-status">Reconnecting…</span>
       )}

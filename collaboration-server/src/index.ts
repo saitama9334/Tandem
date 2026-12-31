@@ -25,3 +25,15 @@ export {
   createCollaborationServer,
   type CollaborationServerConfig,
 } from './startup.js';
+export {
+  configurePersistence,
+  DocumentPersistence,
+  parseRoomName,
+  roomName,
+  type PersistenceConfig,
+  type PersistenceOptions,
+  type PersistenceRoomStatus,
+  type DurabilityAck,
+  type PersistenceLifecycleHandler,
+  type ShutdownReport,
+} from './persistence.js';

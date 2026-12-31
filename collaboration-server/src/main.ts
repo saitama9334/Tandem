@@ -14,9 +14,24 @@ async function main(): Promise<void> {
     }),
   );
 
+  let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
-    await server.close();
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      const report = await server.close();
+      console.log(JSON.stringify({
+        event: 'collaboration_server_stopped',
+        persisted: report.flushed,
+        outstanding: report.outstanding,
+        rooms: report.rooms,
+      }));
+      process.exit(report.flushed ? 0 : 1);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unknown shutdown error';
+      console.error(JSON.stringify({ event: 'collaboration_server_stop_failed', message }));
+      process.exit(1);
+    }
   };
 
   process.once('SIGINT', () => {

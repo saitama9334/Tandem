@@ -35,6 +35,8 @@ export interface FileBuffer {
   editSeq: number;
   /** Increases when the server text replaces the editor text, so the editor remounts. */
   docEpoch: number;
+  /** True when durable collaboration owns the text. Legacy save is disabled. */
+  collaborative: boolean;
 }
 
 export type SaveOutcomeResult =
@@ -63,6 +65,7 @@ export function makeBuffer(file: ProjectFile): FileBuffer {
     conflict: null,
     editSeq: 0,
     docEpoch: 0,
+    collaborative: false,
   };
 }
 
@@ -181,6 +184,20 @@ export function applyFileMoved(
   buffer: FileBuffer,
   change: { path: string; language: string; revision: number; updatedAt: string; content: string },
 ): FileBuffer {
+  if (buffer.collaborative) {
+    // File identity stays the same across rename. Collaborative text is
+    // authoritative, so stale legacy file content must not replace it.
+    return {
+      ...buffer,
+      path: change.path,
+      language: change.language,
+      revision: change.revision,
+      lastSavedAt: change.updatedAt,
+      status: 'saved',
+      error: null,
+      conflict: null,
+    };
+  }
   const remoteChanged = change.content !== buffer.savedContent;
   if (remoteChanged) {
     if (!isDirty(buffer)) {
@@ -216,6 +233,18 @@ export function applyFileMoved(
 
 /** The file changed on the server (by someone else). Keep local text, update the base. */
 export function applyRemoteFile(buffer: FileBuffer, file: ProjectFile): FileBuffer {
+  if (buffer.collaborative) {
+    return {
+      ...buffer,
+      path: file.path,
+      language: file.language,
+      revision: file.revision,
+      lastSavedAt: file.updatedAt,
+      status: 'saved',
+      error: null,
+      conflict: null,
+    };
+  }
   if (isDirty(buffer)) {
     return {
       ...buffer,

@@ -243,4 +243,36 @@ describe('file buffers', () => {
     expect(cleanMoved.status).toBe('saved');
     expect(cleanMoved.content).toBe('other text');
   });
+
+  it('keeps collaborative text authoritative across rename and server refresh', () => {
+    const collaborative = {
+      ...makeBuffer(base),
+      content: 'collaborative text',
+      savedContent: 'collaborative text',
+      collaborative: true,
+    };
+    expect(hasUnsavedChanges(collaborative)).toBe(false);
+    expect(beginSave(collaborative)).toBeNull();
+
+    const moved = applyFileMoved(collaborative, {
+      path: 'src/moved.ts',
+      language: 'TypeScript',
+      revision: 9,
+      updatedAt: '2026-01-01T10:20:00Z',
+      content: 'stale legacy content',
+    });
+    expect(moved.path).toBe('src/moved.ts');
+    expect(moved.content).toBe('collaborative text');
+    expect(moved.status).toBe('saved');
+    expect(beginSave(moved)).toBeNull();
+
+    const refreshed = applyRemoteFile(moved, {
+      ...base,
+      path: 'src/moved.ts',
+      revision: 10,
+      content: 'another stale legacy copy',
+    });
+    expect(refreshed.content).toBe('collaborative text');
+    expect(refreshed.status).toBe('saved');
+  });
 });

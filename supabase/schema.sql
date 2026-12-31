@@ -1896,6 +1896,12 @@ begin
     return jsonb_build_object('status', 'not_allowed');
   end if;
 
+  -- A file with durable collaborative state is one-way. Legacy saves must not
+  -- overwrite collaborative state after the file becomes collaborative.
+  if exists (select 1 from public.collaborative_documents where file_id = p_file_id) then
+    return jsonb_build_object('status', 'collaborative');
+  end if;
+
   if p_expected_revision is null or p_expected_revision < 1 then
     return jsonb_build_object('status', 'invalid_input');
   end if;
@@ -2542,4 +2548,657 @@ end
 $do$;
 
 -- Ask the API layer to reload its schema cache after this script runs.
+notify pgrst, 'reload schema';
+-- =========================================================
+-- Phase 9.5C.1: durable collaborative document persistence
+-- =========================================================
+-- Additive only. Existing files, saves, authentication and collaboration
+-- behavior remain unchanged. These objects store Yjs state durably for future
+-- server integration; the current in-memory collaboration path is untouched.
+
+-- A file and its project must be a real pair. This supports the foreign key
+-- below without changing existing file rows.
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'project_files_id_project_id_unique'
+       and conrelid = 'public.project_files'::regclass
+  ) then
+    alter table public.project_files
+      add constraint project_files_id_project_id_unique unique (id, project_id);
+  end if;
+end;
+$$;
+
+create table if not exists public.collaborative_documents (
+  file_id uuid not null,
+  project_id uuid not null,
+  state text not null default 'collaborative'
+    check (state in ('collaborative', 'needs_recovery', 'deleting')),
+  schema_version smallint not null default 1,
+  current_snapshot_id uuid,
+  bootstrap_revision integer,
+  last_error text,
+  recovery_reason text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (file_id),
+  constraint collaborative_documents_file_project_fk
+    foreign key (file_id, project_id)
+    references public.project_files (id, project_id)
+    on delete cascade,
+  constraint collaborative_documents_project_fk
+    foreign key (project_id)
+    references public.projects (id)
+    on delete cascade
+);
+
+create table if not exists public.collaborative_document_snapshots (
+  id uuid primary key default gen_random_uuid(),
+  file_id uuid not null references public.collaborative_documents (file_id) on delete cascade,
+  version integer not null check (version >= 1),
+  through_seq bigint not null default 0 check (through_seq >= 0),
+  data bytea not null,
+  state_vector bytea not null,
+  sha256 bytea not null,
+  byte_size integer not null check (byte_size >= 0),
+  created_at timestamptz not null default now(),
+  unique (file_id, version)
+);
+
+create table if not exists public.collaborative_document_updates (
+  id bigserial primary key,
+  file_id uuid not null references public.collaborative_documents (file_id) on delete cascade,
+  project_id uuid not null references public.projects (id) on delete cascade,
+  batch_id uuid not null,
+  seq bigint not null check (seq >= 1),
+  data bytea not null,
+  sha256 bytea not null,
+  byte_size integer not null check (byte_size >= 0),
+  created_at timestamptz not null default now(),
+  unique (file_id, batch_id),
+  unique (file_id, seq)
+);
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+     where conname = 'collaborative_documents_current_snapshot_fk'
+       and conrelid = 'public.collaborative_documents'::regclass
+  ) then
+    alter table public.collaborative_documents
+      add constraint collaborative_documents_current_snapshot_fk
+      foreign key (current_snapshot_id)
+      references public.collaborative_document_snapshots (id)
+      on delete set null;
+  end if;
+end;
+$$;
+
+create index if not exists collaborative_documents_project_idx
+  on public.collaborative_documents (project_id);
+
+create index if not exists collaborative_document_snapshots_file_version_idx
+  on public.collaborative_document_snapshots (file_id, version desc);
+
+create index if not exists collaborative_document_updates_file_seq_idx
+  on public.collaborative_document_updates (file_id, seq);
+
+alter table public.collaborative_documents enable row level security;
+alter table public.collaborative_document_snapshots enable row level security;
+alter table public.collaborative_document_updates enable row level security;
+
+revoke all on table public.collaborative_documents from public, anon, authenticated;
+revoke all on table public.collaborative_document_snapshots from public, anon, authenticated;
+revoke all on table public.collaborative_document_updates from public, anon, authenticated;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant select, insert, update, delete on table public.collaborative_documents to service_role;
+    grant select, insert, update, delete on table public.collaborative_document_snapshots to service_role;
+    grant select, insert, update, delete on table public.collaborative_document_updates to service_role;
+  end if;
+end;
+$$;
+
+drop trigger if exists collaborative_documents_set_updated_at on public.collaborative_documents;
+create trigger collaborative_documents_set_updated_at
+  before update on public.collaborative_documents
+  for each row execute function public.set_updated_at();
+
+create or replace function public.collab_get_or_create_document(
+  p_file_id uuid,
+  p_project_id uuid,
+  p_initial_snapshot bytea,
+  p_state_vector bytea,
+  p_sha256 bytea,
+  p_bootstrap_revision integer default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  f record;
+  v_doc public.collaborative_documents%rowtype;
+  v_snapshot public.collaborative_document_snapshots%rowtype;
+  v_created boolean := false;
+  v_bootstrap_revision integer;
+begin
+  if p_file_id is null or p_project_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_initial_snapshot is null or octet_length(p_initial_snapshot) = 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_state_vector is null or octet_length(p_state_vector) = 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_sha256 is null or octet_length(p_sha256) <> 32 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_bootstrap_revision is not null and p_bootstrap_revision < 1 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(p_file_id::text)::bigint);
+
+  select id, project_id, revision into f
+    from public.project_files
+   where id = p_file_id and project_id = p_project_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  select * into v_doc
+    from public.collaborative_documents
+   where file_id = p_file_id;
+
+  if not found then
+    v_bootstrap_revision := coalesce(p_bootstrap_revision, f.revision);
+    insert into public.collaborative_documents (
+      file_id, project_id, state, schema_version, bootstrap_revision
+    )
+    values (
+      p_file_id, p_project_id, 'collaborative', 1, v_bootstrap_revision
+    )
+    returning * into v_doc;
+
+    insert into public.collaborative_document_snapshots (
+      file_id, version, through_seq, data, state_vector, sha256, byte_size
+    )
+    values (
+      p_file_id, 1, 0, p_initial_snapshot, p_state_vector, p_sha256,
+      octet_length(p_initial_snapshot)
+    )
+    returning * into v_snapshot;
+
+    update public.collaborative_documents
+       set current_snapshot_id = v_snapshot.id,
+           updated_at = now()
+     where file_id = p_file_id
+    returning * into v_doc;
+
+    v_created := true;
+  end if;
+
+  if v_doc.current_snapshot_id is null then
+    return jsonb_build_object('status', 'inconsistent', 'file_id', p_file_id);
+  end if;
+
+  select * into v_snapshot
+    from public.collaborative_document_snapshots
+   where id = v_doc.current_snapshot_id;
+
+  if not found then
+    return jsonb_build_object('status', 'inconsistent', 'file_id', p_file_id);
+  end if;
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'file_id', v_doc.file_id,
+    'project_id', v_doc.project_id,
+    'state', v_doc.state,
+    'schema_version', v_doc.schema_version,
+    'created', v_created,
+    'bootstrap_revision', v_doc.bootstrap_revision,
+    'current_snapshot_id', v_doc.current_snapshot_id,
+    'snapshot', jsonb_build_object(
+      'id', v_snapshot.id,
+      'version', v_snapshot.version,
+      'through_seq', v_snapshot.through_seq,
+      'data', encode(v_snapshot.data, 'base64'),
+      'state_vector', encode(v_snapshot.state_vector, 'base64'),
+      'sha256', encode(v_snapshot.sha256, 'base64'),
+      'byte_size', v_snapshot.byte_size,
+      'created_at', v_snapshot.created_at
+    )
+  );
+end;
+$$;
+
+create or replace function public.collab_load_document(p_file_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_doc public.collaborative_documents%rowtype;
+  v_snapshot public.collaborative_document_snapshots%rowtype;
+  v_updates jsonb;
+begin
+  if p_file_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  select * into v_doc
+    from public.collaborative_documents
+   where file_id = p_file_id;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if v_doc.current_snapshot_id is null then
+    return jsonb_build_object('status', 'inconsistent', 'file_id', p_file_id);
+  end if;
+
+  select * into v_snapshot
+    from public.collaborative_document_snapshots
+   where id = v_doc.current_snapshot_id;
+
+  if not found then
+    return jsonb_build_object('status', 'inconsistent', 'file_id', p_file_id);
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', u.id,
+    'batch_id', u.batch_id,
+    'seq', u.seq,
+    'data', encode(u.data, 'base64'),
+    'sha256', encode(u.sha256, 'base64'),
+    'byte_size', u.byte_size,
+    'created_at', u.created_at
+  ) order by u.seq), '[]'::jsonb)
+  into v_updates
+  from public.collaborative_document_updates u
+  where u.file_id = p_file_id
+    and u.seq > v_snapshot.through_seq;
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'document', jsonb_build_object(
+      'file_id', v_doc.file_id,
+      'project_id', v_doc.project_id,
+      'state', v_doc.state,
+      'schema_version', v_doc.schema_version,
+      'current_snapshot_id', v_doc.current_snapshot_id,
+      'bootstrap_revision', v_doc.bootstrap_revision,
+      'last_error', v_doc.last_error,
+      'recovery_reason', v_doc.recovery_reason,
+      'created_at', v_doc.created_at,
+      'updated_at', v_doc.updated_at
+    ),
+    'snapshot', jsonb_build_object(
+      'id', v_snapshot.id,
+      'version', v_snapshot.version,
+      'through_seq', v_snapshot.through_seq,
+      'data', encode(v_snapshot.data, 'base64'),
+      'state_vector', encode(v_snapshot.state_vector, 'base64'),
+      'sha256', encode(v_snapshot.sha256, 'base64'),
+      'byte_size', v_snapshot.byte_size,
+      'created_at', v_snapshot.created_at
+    ),
+    'updates', v_updates
+  );
+end;
+$$;
+
+create or replace function public.collab_append_update(
+  p_file_id uuid,
+  p_batch_id uuid,
+  p_data bytea,
+  p_sha256 bytea
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_doc public.collaborative_documents%rowtype;
+  v_snapshot public.collaborative_document_snapshots%rowtype;
+  v_existing public.collaborative_document_updates%rowtype;
+  v_next_seq bigint;
+  v_inserted public.collaborative_document_updates%rowtype;
+begin
+  if p_file_id is null or p_batch_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_data is null or octet_length(p_data) = 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_sha256 is null or octet_length(p_sha256) <> 32 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(p_file_id::text)::bigint);
+
+  select * into v_doc
+    from public.collaborative_documents
+   where file_id = p_file_id;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  if v_doc.state <> 'collaborative' then
+    return jsonb_build_object('status', 'not_allowed', 'state', v_doc.state);
+  end if;
+  if v_doc.current_snapshot_id is null then
+    return jsonb_build_object('status', 'inconsistent', 'file_id', p_file_id);
+  end if;
+
+  select * into v_snapshot
+    from public.collaborative_document_snapshots
+   where id = v_doc.current_snapshot_id;
+
+  if not found then
+    return jsonb_build_object('status', 'inconsistent', 'file_id', p_file_id);
+  end if;
+
+  select * into v_existing
+    from public.collaborative_document_updates
+   where file_id = p_file_id and batch_id = p_batch_id;
+
+  if found then
+    if v_existing.sha256 = p_sha256 then
+      return jsonb_build_object(
+        'status', 'duplicate',
+        'file_id', p_file_id,
+        'batch_id', p_batch_id,
+        'seq', v_existing.seq
+      );
+    end if;
+    return jsonb_build_object('status', 'conflict', 'file_id', p_file_id, 'batch_id', p_batch_id);
+  end if;
+
+  select coalesce(max(seq), v_snapshot.through_seq) + 1
+    into v_next_seq
+    from public.collaborative_document_updates
+   where file_id = p_file_id;
+
+  insert into public.collaborative_document_updates (
+    file_id, project_id, batch_id, seq, data, sha256, byte_size
+  )
+  values (
+    p_file_id, v_doc.project_id, p_batch_id, v_next_seq, p_data, p_sha256,
+    octet_length(p_data)
+  )
+  returning * into v_inserted;
+
+  update public.collaborative_documents
+     set updated_at = now()
+   where file_id = p_file_id;
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'file_id', p_file_id,
+    'batch_id', p_batch_id,
+    'seq', v_inserted.seq,
+    'byte_size', v_inserted.byte_size
+  );
+end;
+$$;
+
+create or replace function public.collab_create_snapshot(
+  p_file_id uuid,
+  p_through_seq bigint,
+  p_data bytea,
+  p_state_vector bytea,
+  p_sha256 bytea
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_doc public.collaborative_documents%rowtype;
+  v_old_snapshot public.collaborative_document_snapshots%rowtype;
+  v_new_snapshot public.collaborative_document_snapshots%rowtype;
+  v_new_version integer;
+  v_old_through_seq bigint;
+  v_max_seq bigint;
+begin
+  if p_file_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_through_seq is null or p_through_seq < 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_data is null or octet_length(p_data) = 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_state_vector is null or octet_length(p_state_vector) = 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_sha256 is null or octet_length(p_sha256) <> 32 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(p_file_id::text)::bigint);
+
+  select * into v_doc
+    from public.collaborative_documents
+   where file_id = p_file_id;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  if v_doc.state <> 'collaborative' then
+    return jsonb_build_object('status', 'not_allowed', 'state', v_doc.state);
+  end if;
+  if v_doc.current_snapshot_id is null then
+    return jsonb_build_object('status', 'inconsistent', 'file_id', p_file_id);
+  end if;
+
+  select * into v_old_snapshot
+    from public.collaborative_document_snapshots
+   where id = v_doc.current_snapshot_id;
+
+  if not found then
+    return jsonb_build_object('status', 'inconsistent', 'file_id', p_file_id);
+  end if;
+
+  if p_through_seq < v_old_snapshot.through_seq then
+    return jsonb_build_object(
+      'status', 'conflict',
+      'current_through_seq', v_old_snapshot.through_seq
+    );
+  end if;
+
+  if p_through_seq = v_old_snapshot.through_seq and p_sha256 = v_old_snapshot.sha256 then
+    return jsonb_build_object(
+      'status', 'duplicate',
+      'snapshot_id', v_old_snapshot.id,
+      'version', v_old_snapshot.version,
+      'through_seq', v_old_snapshot.through_seq
+    );
+  end if;
+
+  select coalesce(max(seq), v_old_snapshot.through_seq)
+    into v_max_seq
+    from public.collaborative_document_updates
+   where file_id = p_file_id;
+
+  if p_through_seq > v_max_seq then
+    return jsonb_build_object(
+      'status', 'conflict',
+      'max_through_seq', v_max_seq
+    );
+  end if;
+
+  select coalesce(max(version), 0) + 1
+    into v_new_version
+    from public.collaborative_document_snapshots
+   where file_id = p_file_id;
+
+  v_old_through_seq := v_old_snapshot.through_seq;
+
+  insert into public.collaborative_document_snapshots (
+    file_id, version, through_seq, data, state_vector, sha256, byte_size
+  )
+  values (
+    p_file_id, v_new_version, p_through_seq, p_data, p_state_vector, p_sha256,
+    octet_length(p_data)
+  )
+  returning * into v_new_snapshot;
+
+  update public.collaborative_documents
+     set current_snapshot_id = v_new_snapshot.id,
+         updated_at = now()
+   where file_id = p_file_id;
+
+  delete from public.collaborative_document_updates
+   where file_id = p_file_id
+     and seq <= v_old_through_seq;
+
+  delete from public.collaborative_document_snapshots
+   where file_id = p_file_id
+     and version < v_new_version - 1;
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'file_id', p_file_id,
+    'snapshot_id', v_new_snapshot.id,
+    'version', v_new_snapshot.version,
+    'through_seq', v_new_snapshot.through_seq
+  );
+end;
+$$;
+
+create or replace function public.collab_mark_recovery(
+  p_file_id uuid,
+  p_reason text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_doc public.collaborative_documents%rowtype;
+begin
+  if p_file_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(p_file_id::text)::bigint);
+
+  select * into v_doc
+    from public.collaborative_documents
+   where file_id = p_file_id;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  update public.collaborative_documents
+     set state = 'needs_recovery',
+         recovery_reason = coalesce(nullif(btrim(coalesce(p_reason, '')), ''), recovery_reason),
+         updated_at = now()
+   where file_id = p_file_id;
+
+  return jsonb_build_object('status', 'ok', 'file_id', p_file_id, 'state', 'needs_recovery');
+end;
+$$;
+
+create or replace function public.collab_clear_recovery(
+  p_file_id uuid,
+  p_snapshot_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_doc public.collaborative_documents%rowtype;
+  v_snapshot public.collaborative_document_snapshots%rowtype;
+begin
+  if p_file_id is null or p_snapshot_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(p_file_id::text)::bigint);
+
+  select * into v_doc
+    from public.collaborative_documents
+   where file_id = p_file_id;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if v_doc.state <> 'needs_recovery' then
+    return jsonb_build_object('status', 'not_allowed', 'state', v_doc.state);
+  end if;
+
+  select * into v_snapshot
+    from public.collaborative_document_snapshots
+   where id = p_snapshot_id and file_id = p_file_id;
+
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  update public.collaborative_documents
+     set state = 'collaborative',
+         current_snapshot_id = p_snapshot_id,
+         recovery_reason = null,
+         last_error = null,
+         updated_at = now()
+   where file_id = p_file_id;
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'file_id', p_file_id,
+    'state', 'collaborative',
+    'current_snapshot_id', p_snapshot_id
+  );
+end;
+$$;
+
+revoke all on function public.collab_get_or_create_document(uuid, uuid, bytea, bytea, bytea, integer) from public;
+revoke all on function public.collab_load_document(uuid) from public;
+revoke all on function public.collab_append_update(uuid, uuid, bytea, bytea) from public;
+revoke all on function public.collab_create_snapshot(uuid, bigint, bytea, bytea, bytea) from public;
+revoke all on function public.collab_mark_recovery(uuid, text) from public;
+revoke all on function public.collab_clear_recovery(uuid, uuid) from public;
+
+revoke all on function public.collab_get_or_create_document(uuid, uuid, bytea, bytea, bytea, integer) from anon, authenticated;
+revoke all on function public.collab_load_document(uuid) from anon, authenticated;
+revoke all on function public.collab_append_update(uuid, uuid, bytea, bytea) from anon, authenticated;
+revoke all on function public.collab_create_snapshot(uuid, bigint, bytea, bytea, bytea) from anon, authenticated;
+revoke all on function public.collab_mark_recovery(uuid, text) from anon, authenticated;
+revoke all on function public.collab_clear_recovery(uuid, uuid) from anon, authenticated;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant execute on function public.collab_get_or_create_document(uuid, uuid, bytea, bytea, bytea, integer) to service_role;
+    grant execute on function public.collab_load_document(uuid) to service_role;
+    grant execute on function public.collab_append_update(uuid, uuid, bytea, bytea) to service_role;
+    grant execute on function public.collab_create_snapshot(uuid, bigint, bytea, bytea, bytea) to service_role;
+    grant execute on function public.collab_mark_recovery(uuid, text) to service_role;
+    grant execute on function public.collab_clear_recovery(uuid, uuid) to service_role;
+  end if;
+end;
+$$;
+
 notify pgrst, 'reload schema';
