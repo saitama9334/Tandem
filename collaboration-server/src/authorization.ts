@@ -37,14 +37,18 @@ export interface AuthorizationOptions {
    * The callback is called with the verified userId and projectId and must
    * return the role if the user is a member, or null if not.
    */
-  getProjectRole: (userId: string, projectId: string) => Promise<CollaborationRole | null>;
+  getProjectRole: (
+    userId: string,
+    projectId: string,
+    accessToken?: string,
+  ) => Promise<CollaborationRole | null>;
 
   /**
    * Async callback used to verify file ownership.
    *
    * Returns true when the file exists and belongs to the claimed project.
    */
-  verifyFile: (fileId: string, projectId: string) => Promise<boolean>;
+  verifyFile: (fileId: string, projectId: string, accessToken?: string) => Promise<boolean>;
 }
 
 export { AuthAuthorizationError } from './auth.js';
@@ -63,6 +67,7 @@ export class AuthorizationService {
     projectId: string,
     fileId: string,
     requestedMode: 'read-write' | 'read-only' = 'read-write',
+    accessToken?: string,
   ): Promise<AuthorizationResult> {
     const userId = jwt.userId;
 
@@ -74,9 +79,13 @@ export class AuthorizationService {
     }
 
     // Validate the role through the existing Tandem authorization model.
-    const role = await verifyProjectRole(userId, projectId, this.options.getProjectRole);
+    const role = await verifyProjectRole(
+      userId,
+      projectId,
+      (uid, pid) => this.options.getProjectRole(uid, pid, accessToken),
+    );
 
-    const fileExists = await this.options.verifyFile(fileId, projectId);
+    const fileExists = await this.options.verifyFile(fileId, projectId, accessToken);
     if (!fileExists) {
       throw new AuthAuthorizationError('File not accessible');
     }

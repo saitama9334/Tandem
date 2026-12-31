@@ -2,10 +2,12 @@
   "name": "collaboration-server",
   "version": "0.1.0",
   "private": true,
-  "description": "Tandem Phase 9.3 Milestone A: Yjs 13 collaboration engine and local test infrastructure. This package is a standalone collaboration foundation, not part of the React frontend build.",
+  "description": "Tandem Phase 9.3 collaboration server: Yjs 13 document sync with Supabase JWT authentication, Supabase-backed authorization, and viewer read-only enforcement.",
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },

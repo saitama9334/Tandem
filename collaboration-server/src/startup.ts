@@ -1,0 +1,138 @@
+import { createAuth, type AuthOptions } from './auth.js';
+import { AuthorizationService } from './authorization.js';
+import { SupabaseAuthorizationDataSource } from './supabase-data.js';
+import { startLocalServer, type StartedLocalServer } from './server.js';
+
+/**
+ * Production wiring for the collaboration server.
+ *
+ * Configuration comes from environment variables:
+ * - SUPABASE_URL (or VITE_SUPABASE_URL): Supabase project URL.
+ * - SUPABASE_ANON_KEY (or VITE_SUPABASE_ANON_KEY): public anon key used as
+ *   the PostgREST apikey header. Never use a service-role key here.
+ * - SUPABASE_JWT_AUDIENCE: expected JWT audience. Defaults to "authenticated".
+ * - SUPABASE_JWT_ISSUER: optional issuer override. Defaults to
+ *   `${SUPABASE_URL}/auth/v1`.
+ * - PORT: listen port. Defaults to 1234.
+ * - HOST: listen host. Defaults to "localhost".
+ * - COLLABORATION_REVALIDATION_INTERVAL_MS: periodic session revalidation
+ *   interval in milliseconds. Defaults to 15000.
+ */
+
+export interface CollaborationServerConfig {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  jwtAudience: string | string[];
+  jwtIssuer?: string;
+  port: number;
+  host: string;
+  revalidationIntervalMs: number;
+}
+
+export interface CollaborationServerEnvOptions {
+  /** Test hooks. */
+  fetchImpl?: typeof fetch;
+  jwksFetcher?: AuthOptions['jwksFetcher'];
+  jwkFetcher?: AuthOptions['jwkFetcher'];
+  jwksUrl?: string;
+}
+
+export function loadConfigFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options: CollaborationServerEnvOptions = {},
+): CollaborationServerConfig {
+  const supabaseUrl = firstNonEmpty(env.SUPABASE_URL, env.VITE_SUPABASE_URL);
+  const supabaseAnonKey = firstNonEmpty(env.SUPABASE_ANON_KEY, env.VITE_SUPABASE_ANON_KEY);
+  const jwtAudience = firstNonEmpty(env.SUPABASE_JWT_AUDIENCE) ?? 'authenticated';
+  const jwtIssuer = firstNonEmpty(env.SUPABASE_JWT_ISSUER);
+  const port = parseInteger(env.PORT, 1234, 0, 65535, 'PORT');
+  const host = firstNonEmpty(env.HOST) ?? 'localhost';
+  const revalidationIntervalMs = parseInteger(
+    env.COLLABORATION_REVALIDATION_INTERVAL_MS,
+    15000,
+    0,
+    Number.MAX_SAFE_INTEGER,
+    'COLLABORATION_REVALIDATION_INTERVAL_MS',
+  );
+
+  if (!supabaseUrl) {
+    throw new Error('SUPABASE_URL is required for JWT verification');
+  }
+  if (!/^https?:\/\//i.test(supabaseUrl)) {
+    throw new Error('SUPABASE_URL must be an http(s) URL');
+  }
+  if (!supabaseAnonKey) {
+    throw new Error('SUPABASE_ANON_KEY is required for authorization lookups');
+  }
+
+  return {
+    supabaseUrl,
+    supabaseAnonKey,
+    jwtAudience,
+    jwtIssuer,
+    port,
+    host,
+    revalidationIntervalMs,
+  };
+}
+
+export async function createCollaborationServer(
+  config: CollaborationServerConfig,
+  options: CollaborationServerEnvOptions = {},
+): Promise<StartedLocalServer> {
+  const auth = await createAuth({
+    supabaseUrl: config.supabaseUrl,
+    jwtIssuer: config.jwtIssuer,
+    jwtAudience: config.jwtAudience,
+    jwkFetcher: options.jwkFetcher,
+    jwksFetcher: options.jwksFetcher,
+    jwksUrl: options.jwksUrl,
+  });
+
+  const dataSource = new SupabaseAuthorizationDataSource({
+    supabaseUrl: config.supabaseUrl,
+    supabaseAnonKey: config.supabaseAnonKey,
+    fetchImpl: options.fetchImpl,
+  });
+
+  const authorization = new AuthorizationService({
+    auth,
+    getProjectRole: dataSource.getProjectRole,
+    verifyFile: dataSource.verifyFile,
+  });
+
+  return startLocalServer({
+    host: config.host,
+    port: config.port,
+    auth,
+    authorization,
+    revalidationIntervalMs: config.revalidationIntervalMs,
+  });
+}
+
+function firstNonEmpty(...values: Array<string | undefined>): string | undefined {
+  for (const value of values) {
+    const trimmed = value?.trim();
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function parseInteger(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+  name: string,
+): number {
+  if (raw === undefined || raw.trim() === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`Invalid ${name} value`);
+  }
+  return value;
+}

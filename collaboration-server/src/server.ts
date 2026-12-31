@@ -4,10 +4,10 @@ import { setupWSConnection, getYDoc } from '@y/websocket-server/utils';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import * as syncProtocol from 'y-protocols/sync';
-import * as Y from 'yjs';
+import * as awarenessProtocol from 'y-protocols/awareness';
 import * as number from 'lib0/number';
 import type { Server } from 'node:http';
-import { Auth, AuthVerificationError, AuthAuthorizationError } from './auth.js';
+import { Auth, AuthVerificationError, AuthAuthorizationError, type VerifiedJwt } from './auth.js';
 import {
   AuthorizationService,
   type AuthorizationResult,
@@ -75,6 +75,17 @@ export interface AuthorizationIdentity {
   editable: boolean;
 }
 
+interface AuthorizedSession {
+  identity: AuthorizationIdentity;
+  jwt: VerifiedJwt;
+  accessToken: string;
+  requestedMode: 'read-write' | 'read-only';
+}
+
+interface ConnectionSession extends AuthorizedSession {
+  conn: WS;
+}
+
 // At runtime, the socket passed by http.Server during upgrade is a net.Socket.
 // TypeScript's typed event handlers may widen it to Duplex; we assert it here.
 function upgradeSocket(socket: Duplex): Socket {
@@ -89,6 +100,11 @@ export interface LocalServerOptions {
   authorization?: AuthorizationService;
   /**\n   * Optional existing HTTP server and WebSocketServer to use.\n   * When provided, the server does not create its own.\n   */
   server?: { httpServer: Server; wss: WebSocketServer };
+  /**
+   * Interval in milliseconds for re-checking active connections against the
+   * authorization service. 0 or undefined disables periodic revalidation.
+   */
+  revalidationIntervalMs?: number;
 }
 
 export interface StartedLocalServer {
@@ -125,8 +141,16 @@ export async function startLocalServer(
   const auth = options.auth;
   const authorization = options.authorization;
   const injected = options.server;
+  const revalidationIntervalMs = options.revalidationIntervalMs ?? 0;
+
+  // Fail closed: never run collaboration without authentication and
+  // authorization configured.
+  if (!auth || !authorization) {
+    throw new Error('Authentication and authorization must be configured');
+  }
 
   const registry = new InMemoryConnectionRegistry();
+  const sessions = new Map<WS, ConnectionSession>();
 
   const server = injected?.httpServer ?? createHttpServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -141,6 +165,11 @@ export async function startLocalServer(
       conn.close(CLOSE_CODE_UNAUTHORIZED, CLOSE_REASON_UNAUTHORIZED);
       return;
     }
+
+    conn.on('close', () => {
+      sessions.delete(conn);
+      registry.delete(conn);
+    });
 
     if (identity.editable) {
       setupEditableWSConnection(registry, conn, request);
@@ -160,34 +189,17 @@ export async function startLocalServer(
     // Authentication and authorization gate.
     // Yjs synchronization must not begin until this succeeds.
     const gate = (async () => {
-      if (auth && authorization) {
-        const identity = await authorizeAndCreateIdentity(request, auth, authorization);
+      const session = await authorizeAndCreateSession(request, auth, authorization);
 
-        const conn = await new Promise<WS>((resolve, reject) => {
-          wss.handleUpgrade(request, upgradeSocket(socket), head, (ws, req) => {
-            resolve(ws);
-          });
+      const conn = await new Promise<WS>((resolve) => {
+        wss.handleUpgrade(request, upgradeSocket(socket), head, (ws) => {
+          resolve(ws);
         });
+      });
 
-        registry.set(conn, identity);
-        wss.emit('connection', conn, request);
-      } else {
-        // Unauthenticated development mode: allow the standard y-websocket flow.
-        const conn = await new Promise<WS>((resolve) => {
-          wss.handleUpgrade(request, upgradeSocket(socket), head, (ws) => {
-            resolve(ws);
-          });
-        });
-
-        registry.set(conn, {
-          userId: 'dev',
-          projectId: 'dev',
-          fileId: 'dev',
-          role: 'member',
-          editable: true,
-        });
-        wss.emit('connection', conn, request);
-      }
+      registry.set(conn, session.identity);
+      sessions.set(conn, { ...session, conn });
+      wss.emit('connection', conn, request);
     })();
 
     gate.catch((error) => {
@@ -205,6 +217,78 @@ export async function startLocalServer(
       socket.end();
     });
   });
+
+  let revalidating = false;
+  const closeSession = (session: ConnectionSession, code: number, reason: string): void => {
+    if (sessions.get(session.conn) === session) {
+      sessions.delete(session.conn);
+      registry.delete(session.conn);
+    }
+    try {
+      session.conn.close(code, reason);
+    } catch {
+      // Socket already closed.
+    }
+  };
+
+  const revalidateSessions = async (): Promise<void> => {
+    if (revalidating) {
+      return;
+    }
+    revalidating = true;
+    try {
+      for (const session of Array.from(sessions.values())) {
+        if (session.conn.readyState !== 0 && session.conn.readyState !== 1) {
+          sessions.delete(session.conn);
+          registry.delete(session.conn);
+          continue;
+        }
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        if (session.jwt.expiresAt <= nowSeconds) {
+          closeSession(session, CLOSE_CODE_UNAUTHORIZED, CLOSE_REASON_UNAUTHORIZED);
+          continue;
+        }
+
+        let result: AuthorizationResult;
+        try {
+          result = await authorization.authorize(
+            session.jwt,
+            session.identity.projectId,
+            session.identity.fileId,
+            session.requestedMode,
+            session.accessToken,
+          );
+        } catch {
+          // Membership removed, file removed, or lookup failed: fail closed.
+          closeSession(session, CLOSE_CODE_FORBIDDEN, CLOSE_REASON_FORBIDDEN);
+          continue;
+        }
+
+        if (result.editable !== session.identity.editable) {
+          // Edit rights changed (for example editor downgraded to viewer).
+          // Close so the client must reconnect and be authorized again.
+          closeSession(session, CLOSE_CODE_FORBIDDEN, CLOSE_REASON_FORBIDDEN);
+          continue;
+        }
+
+        if (result.role !== session.identity.role) {
+          session.identity = { ...session.identity, role: result.role };
+          registry.set(session.conn, session.identity);
+        }
+      }
+    } finally {
+      revalidating = false;
+    }
+  };
+
+  let revalidationTimer: ReturnType<typeof setInterval> | null = null;
+  if (revalidationIntervalMs > 0) {
+    revalidationTimer = setInterval(() => {
+      void revalidateSessions();
+    }, revalidationIntervalMs);
+    revalidationTimer.unref?.();
+  }
 
   const listening = new Promise<void>((resolve, reject) => {
     server.on('error', reject);
@@ -226,6 +310,9 @@ export async function startLocalServer(
     host,
     port: actualPort,
     async close() {
+      if (revalidationTimer) {
+        clearInterval(revalidationTimer);
+      }
       wss.close();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => {
@@ -237,27 +324,32 @@ export async function startLocalServer(
   };
 }
 
-async function authorizeAndCreateIdentity(
+async function authorizeAndCreateSession(
   request: IncomingMessage,
   auth: Auth,
   authorization: AuthorizationService,
-): Promise<AuthorizationIdentity> {
+): Promise<AuthorizedSession> {
   const token = extractAuthToken(request);
   const jwt = await auth.verify(token);
   const { projectId, fileId, mode } = parseRequestIdentity(request);
 
-  const result = await authorization.authorize(jwt, projectId, fileId, mode);
+  const result = await authorization.authorize(jwt, projectId, fileId, mode, token);
 
   if (mode === 'read-write' && !result.editable) {
     throw new AuthAuthorizationError(CLOSE_REASON_FORBIDDEN);
   }
 
   return {
-    userId: result.userId,
-    projectId: result.projectId,
-    fileId: result.fileId,
-    role: result.role,
-    editable: result.editable,
+    identity: {
+      userId: result.userId,
+      projectId: result.projectId,
+      fileId: result.fileId,
+      role: result.role,
+      editable: result.editable,
+    },
+    jwt,
+    accessToken: token,
+    requestedMode: mode,
   };
 }
 
@@ -331,6 +423,22 @@ function setupEditableWSConnection(registry: ConnectionRegistry, conn: WS, reque
   setupWSConnection(conn, request);
 }
 
+/**
+ * Attach a read-only Yjs connection to the shared document.
+ *
+ * Wire format (matches @y/websocket-server):
+ *   [outerMessageType: varUint, ...payload]
+ *   outerMessageType 0 = messageSync, 1 = messageAwareness.
+ *
+ * For messageSync the payload starts with the y-protocols sync message type:
+ *   0 = sync step 1, 1 = sync step 2, 2 = document update.
+ *
+ * A read-only connection may:
+ *   - send sync step 1 (its state vector) so the server replies with the
+ *     current document state (sync step 2),
+ *   - send awareness updates.
+ * It must NOT apply sync step 2 or document updates that originate from it.
+ */
 function setupReadOnlyWSConnection(registry: ConnectionRegistry, conn: WS, request: IncomingMessage): void {
   const room = ((request.url ?? '').split('?')[0] || '').slice(1);
   const doc = getYDoc(room, true);
@@ -339,67 +447,69 @@ function setupReadOnlyWSConnection(registry: ConnectionRegistry, conn: WS, reque
 
   conn.binaryType = 'arraybuffer';
 
-  console.log('SETUP_READONLY', { room });
-
   conn.on('message', (data: unknown) => {
     handleReadOnlyWSMessage(doc, conn, data);
   });
 
   conn.on('close', () => {
+    const controlledIds = doc.conns.get(conn);
     doc.conns.delete(conn);
-    console.log('READONLY_CLOSE');
+    if (controlledIds) {
+      awarenessProtocol.removeAwarenessStates(doc.awareness, Array.from(controlledIds), null);
+    }
   });
 
-  conn.on('error', (err) => {
-    console.log('READONLY_ERROR', err.message);
-  });
-
-  // Send current state to the read-only client on connect.
+  // Send current state to the read-only client on connect (sync step 1).
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, messageSync);
-  syncProtocol.writeSyncStep1(encoder, doc as unknown as Y.Doc);
-  const buf = encoding.toUint8Array(encoder);
-  console.log('SENDING_INIT_STATE', { length: buf.length });
-  send(conn, buf);
+  syncProtocol.writeSyncStep1(encoder, doc);
+  send(conn, encoding.toUint8Array(encoder));
 }
 
-function handleReadOnlyWSMessage(doc: unknown, conn: WS, data: unknown): void {
-  const messageType = tryReadMessageType(data);
-  if (messageType === messageSync) {
-    handleReadOnlySyncMessage(doc, conn, data as ArrayBuffer);
-    return;
-  }
-}
-
-function tryReadMessageType(data: unknown): number | null {
+function handleReadOnlyWSMessage(doc: ReturnType<typeof getYDoc>, conn: WS, data: unknown): void {
+  const decoder = decoding.createDecoder(new Uint8Array(data as ArrayBuffer));
   try {
-    return decoding.readVarUint(decoding.createDecoder(new Uint8Array(data as ArrayBuffer)));
-  } catch {
-    return null;
-  }
-}
+    const messageType = decoding.readVarUint(decoder);
 
-function handleReadOnlySyncMessage(doc: unknown, conn: WS, data: ArrayBuffer): void {
-  console.log('HANDLE_READONLY_SYNC', { length: data.byteLength });
-  // Do not process updates from the read-only client.
-  // Drop the message to prevent the read-only client from modifying the document.
-  console.log('HANDLE_READONLY_SYNC_DROPPED');
+    if (messageType === messageSync) {
+      const syncMessageType = decoding.readVarUint(decoder);
+
+      if (syncMessageType === 0) {
+        // Sync step 1: reply with sync step 2 containing current state relative
+        // to the viewer's state vector. This lets the viewer sync read-only.
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, messageSync);
+        syncProtocol.writeSyncStep2(encoder, doc, decoding.readVarUint8Array(decoder));
+        send(conn, encoding.toUint8Array(encoder));
+      }
+      // Sync step 2 (1) and document updates (2) from a viewer are ignored.
+      // They never reach doc, so the authoritative document is unchanged.
+      return;
+    }
+
+    if (messageType === messageAwareness) {
+      awarenessProtocol.applyAwarenessUpdate(
+        doc.awareness,
+        decoding.readVarUint8Array(decoder),
+        conn,
+      );
+      return;
+    }
+  } catch {
+    // Ignore malformed messages from a read-only connection.
+  }
 }
 
 function send(conn: WS, m: Uint8Array): void {
-  console.log('SEND', { readyState: conn.readyState });
   if (conn.readyState !== 0 && conn.readyState !== 1) {
-    console.log('SEND_CLOSE_NOT_OPEN');
     conn.close();
     return;
   }
   try {
     conn.send(m, {}, (err) => {
-      console.log('SEND_CALLBACK', { err: err ? err.message : null });
       if (err != null) conn.close();
     });
-  } catch (e) {
-    console.log('SEND_THROW', e.message);
+  } catch {
     conn.close();
   }
 }
