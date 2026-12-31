@@ -594,3 +594,32 @@ describe("supabase/schema.sql — Phase 10.6 version restoration", () => {
     expect(schema).toContain("grant execute on function public.restore_project(uuid, timestamptz) to authenticated");
   });
 });
+
+describe('supabase/schema.sql — Phase 11 contributions', () => {
+  it('defines contribution tables', () => {
+    expect(schema).toContain('create table if not exists public.project_contributions (');
+    expect(schema).toContain('create table if not exists public.contribution_files (');
+    expect(schema).toContain('create table if not exists public.contribution_reviews (');
+    expect(schema).toContain('create table if not exists public.contribution_comments (');
+  });
+
+  it('creates contribution RPCs', () => {
+    for (const name of [
+      'create_contribution',
+      'update_contribution',
+      'submit_contribution',
+      'review_contribution',
+      'close_contribution',
+      'accept_contribution',
+      'add_contribution_comment',
+      'resolve_contribution_comment',
+    ]) {
+      expect(schema).toContain(`create or replace function public.${name}(`);
+    }
+  });
+
+  it('grants contribution RPCs to authenticated users', () => {
+    expect(schema).toContain('grant execute on function public.create_contribution(uuid, text, text, uuid, jsonb) to authenticated');
+    expect(schema).toContain('grant execute on function public.accept_contribution(uuid) to authenticated');
+  });
+});

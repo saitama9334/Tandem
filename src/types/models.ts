@@ -284,7 +284,76 @@ export interface ProjectVersionDetail extends ProjectVersionSummary {
   files: ProjectVersionFile[];
 }
 
+
 export interface VersionPage {
   versions: ProjectVersionSummary[];
   hasMore: boolean;
 }
+
+export type ContributionStatus =
+  | 'draft'
+  | 'open'
+  | 'changes_requested'
+  | 'approved'
+  | 'accepted'
+  | 'closed';
+
+export interface ContributionFile {
+  id: string;
+  contributionId: string;
+  path: string;
+  language: string;
+  content: string;
+  contentSha256: string;
+  baseFileId: string | null;
+  baseRevision: number | null;
+  isCollaborative: boolean;
+  createdAt: string;
+}
+
+export interface ContributionSummary {
+  id: string;
+  projectId: string;
+  authorId: string | null;
+  authorName: string;
+  title: string;
+  description: string;
+  status: ContributionStatus;
+  baseVersionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  submittedAt: string | null;
+  reviewedAt: string | null;
+  acceptedAt: string | null;
+  acceptedById: string | null;
+  fileCount: number;
+}
+
+export interface ContributionDetail extends ContributionSummary {
+  files: ContributionFile[];
+}
+
+export interface ContributionReview {
+  id: string;
+  contributionId: string;
+  reviewerId: string | null;
+  reviewerName: string;
+  decision: 'approved' | 'changes_requested';
+  body: string;
+  createdAt: string;
+}
+
+export interface ContributionComment {
+  id: string;
+  contributionId: string;
+  authorId: string | null;
+  authorName: string;
+  parentCommentId: string | null;
+  filePath: string | null;
+  lineNumber: number | null;
+  body: string;
+  createdAt: string;
+  resolvedAt: string | null;
+  resolvedById: string | null;
+}
+

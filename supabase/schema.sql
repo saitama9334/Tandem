@@ -4014,4 +4014,767 @@ revoke all on function public.restore_project(uuid, timestamptz) from public;
 revoke all on function public.restore_project(uuid, timestamptz) from anon;
 grant execute on function public.restore_project(uuid, timestamptz) to authenticated;
 
+-- =========================================================
+-- Phase 11: Code review & development workflow
+-- =========================================================
+
+alter table public.project_activity drop constraint if exists project_activity_event_type_check;
+alter table public.project_activity add constraint project_activity_event_type_check check (event_type in (
+  'project_created',
+  'member_joined',
+  'member_removed',
+  'file_created',
+  'file_renamed',
+  'file_deleted',
+  'file_saved',
+  'folder_created',
+  'folder_renamed',
+  'folder_deleted',
+  'task_created',
+  'task_updated',
+  'task_completed',
+  'task_deleted',
+  'contribution_submitted',
+  'contribution_reviewed',
+  'contribution_approved',
+  'contribution_changes_requested',
+  'contribution_accepted',
+  'contribution_closed',
+  'contribution_commented'
+));
+
+create table if not exists public.project_contributions (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects (id) on delete cascade,
+  author_id uuid references public.profiles (id) on delete set null,
+  title text not null,
+  description text not null default '',
+  status text not null default 'draft' check (status in ('draft', 'open', 'changes_requested', 'approved', 'accepted', 'closed')),
+  base_version_id uuid references public.project_versions (id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  submitted_at timestamptz,
+  reviewed_at timestamptz,
+  accepted_at timestamptz,
+  accepted_by uuid references public.profiles (id) on delete set null,
+  closed_at timestamptz,
+  closed_by uuid references public.profiles (id) on delete set null,
+  constraint project_contributions_title_length check (char_length(title) between 1 and 160)
+);
+
+create index if not exists project_contributions_project_created_idx
+  on public.project_contributions (project_id, created_at desc);
+create index if not exists project_contributions_author_idx
+  on public.project_contributions (author_id, created_at desc);
+
+create table if not exists public.contribution_files (
+  id uuid primary key default gen_random_uuid(),
+  contribution_id uuid not null references public.project_contributions (id) on delete cascade,
+  path text not null,
+  language text not null default 'Plain text',
+  content text not null default '',
+  content_sha256 text not null,
+  base_file_id uuid references public.project_files (id) on delete set null,
+  base_revision integer,
+  is_collaborative boolean not null default false,
+  created_at timestamptz not null default now(),
+  unique (contribution_id, path)
+);
+
+create index if not exists contribution_files_contribution_idx
+  on public.contribution_files (contribution_id);
+
+create table if not exists public.contribution_reviews (
+  id uuid primary key default gen_random_uuid(),
+  contribution_id uuid not null references public.project_contributions (id) on delete cascade,
+  reviewer_id uuid references public.profiles (id) on delete set null,
+  decision text not null check (decision in ('approved', 'changes_requested')),
+  body text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists contribution_reviews_contribution_created_idx
+  on public.contribution_reviews (contribution_id, created_at desc);
+
+create table if not exists public.contribution_comments (
+  id uuid primary key default gen_random_uuid(),
+  contribution_id uuid not null references public.project_contributions (id) on delete cascade,
+  author_id uuid references public.profiles (id) on delete set null,
+  parent_comment_id uuid references public.contribution_comments (id) on delete cascade,
+  file_path text,
+  line_number integer,
+  body text not null,
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz,
+  resolved_by uuid references public.profiles (id) on delete set null
+);
+
+create index if not exists contribution_comments_contribution_created_idx
+  on public.contribution_comments (contribution_id, created_at);
+
+-- updated_at trigger
+drop trigger if exists project_contributions_set_updated_at on public.project_contributions;
+create trigger project_contributions_set_updated_at
+  before update on public.project_contributions
+  for each row execute function public.set_updated_at();
+
+-- RLS
+alter table public.project_contributions enable row level security;
+alter table public.contribution_files enable row level security;
+alter table public.contribution_reviews enable row level security;
+alter table public.contribution_comments enable row level security;
+
+drop policy if exists "project_contributions_select_member" on public.project_contributions;
+create policy "project_contributions_select_member"
+  on public.project_contributions for select to authenticated
+  using (public.is_project_member(project_id, auth.uid()));
+
+drop policy if exists "contribution_files_select_member" on public.contribution_files;
+create policy "contribution_files_select_member"
+  on public.contribution_files for select to authenticated
+  using (
+    exists (
+      select 1 from public.project_contributions c
+       where c.id = contribution_id
+         and public.is_project_member(c.project_id, auth.uid())
+    )
+  );
+
+drop policy if exists "contribution_reviews_select_member" on public.contribution_reviews;
+create policy "contribution_reviews_select_member"
+  on public.contribution_reviews for select to authenticated
+  using (
+    exists (
+      select 1 from public.project_contributions c
+       where c.id = contribution_id
+         and public.is_project_member(c.project_id, auth.uid())
+    )
+  );
+
+drop policy if exists "contribution_comments_select_member" on public.contribution_comments;
+create policy "contribution_comments_select_member"
+  on public.contribution_comments for select to authenticated
+  using (
+    exists (
+      select 1 from public.project_contributions c
+       where c.id = contribution_id
+         and public.is_project_member(c.project_id, auth.uid())
+    )
+  );
+
+grant select on table public.project_contributions to authenticated;
+grant select on table public.contribution_files to authenticated;
+grant select on table public.contribution_reviews to authenticated;
+grant select on table public.contribution_comments to authenticated;
+
+revoke insert, update, delete on table public.project_contributions from authenticated;
+revoke insert, update, delete on table public.contribution_files from authenticated;
+revoke insert, update, delete on table public.contribution_reviews from authenticated;
+revoke insert, update, delete on table public.contribution_comments from authenticated;
+
+revoke all on table public.project_contributions from anon;
+revoke all on table public.contribution_files from anon;
+revoke all on table public.contribution_reviews from anon;
+revoke all on table public.contribution_comments from anon;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant select, insert, update, delete on table public.project_contributions to service_role;
+    grant select, insert, update, delete on table public.contribution_files to service_role;
+    grant select, insert, update, delete on table public.contribution_reviews to service_role;
+    grant select, insert, update, delete on table public.contribution_comments to service_role;
+  end if;
+end;
+$$;
+
+-- create_contribution
+create or replace function public.create_contribution(
+  p_project_id uuid,
+  p_title text,
+  p_description text default '',
+  p_base_version_id uuid default null,
+  p_files jsonb default '[]'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_role text;
+  v_title text := btrim(coalesce(p_title, ''));
+  v_file jsonb;
+  v_path text;
+  v_content text;
+  v_language text;
+  v_file_id uuid;
+  v_base_revision integer;
+  v_collaborative boolean;
+  v_count integer := 0;
+  v_paths text[] := array[]::text[];
+  v_contribution_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  if p_project_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if char_length(v_title) < 1 or char_length(v_title) > 160 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  v_role := public.project_role(p_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if p_base_version_id is not null then
+    if not exists (select 1 from public.project_versions where id = p_base_version_id and project_id = p_project_id) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+  end if;
+  if jsonb_typeof(p_files) is distinct from 'array' or jsonb_array_length(p_files) = 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if jsonb_array_length(p_files) > 500 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  insert into public.project_contributions (project_id, author_id, title, description, status, base_version_id)
+  values (p_project_id, uid, v_title, coalesce(p_description, ''), 'draft', p_base_version_id)
+  returning id into v_contribution_id;
+
+  for v_file in select * from jsonb_array_elements(p_files) loop
+    v_path := btrim(coalesce(v_file ->> 'path', ''));
+    if not public.is_valid_file_path(v_path) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    if v_path = any(v_paths) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    v_paths := array_append(v_paths, v_path);
+    v_content := coalesce(v_file ->> 'content', '');
+    if octet_length(v_content) > 524288 then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    v_language := coalesce(nullif(v_file ->> 'language', ''), public.file_language_for_path(v_path));
+    begin
+      v_file_id := nullif(v_file ->> 'base_file_id', '')::uuid;
+    exception when invalid_text_representation then
+      return jsonb_build_object('status', 'invalid_input');
+    end;
+    if v_file_id is not null then
+      if not exists (select 1 from public.project_files where id = v_file_id and project_id = p_project_id) then
+        return jsonb_build_object('status', 'invalid_input');
+      end if;
+    end if;
+    begin
+      v_base_revision := nullif(v_file ->> 'base_revision', '')::integer;
+    exception when invalid_text_representation then
+      return jsonb_build_object('status', 'invalid_input');
+    end;
+    v_collaborative := coalesce((v_file ->> 'is_collaborative')::boolean, false);
+    insert into public.contribution_files (contribution_id, path, language, content, content_sha256, base_file_id, base_revision, is_collaborative)
+    values (v_contribution_id, v_path, v_language, v_content, encode(digest(v_content, 'sha256'), 'hex'), v_file_id, v_base_revision, v_collaborative);
+    v_count := v_count + 1;
+  end loop;
+
+  return jsonb_build_object('status', 'ok', 'contribution_id', v_contribution_id, 'file_count', v_count);
+end;
+$$;
+
+-- update_contribution
+create or replace function public.update_contribution(
+  p_contribution_id uuid,
+  p_title text default null,
+  p_description text default null,
+  p_files jsonb default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v record;
+  v_role text;
+  v_title text;
+  v_file jsonb;
+  v_path text;
+  v_content text;
+  v_language text;
+  v_file_id uuid;
+  v_base_revision integer;
+  v_collaborative boolean;
+  v_paths text[] := array[]::text[];
+  v_count integer := 0;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  if p_contribution_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  select id, project_id, author_id, status into v
+    from public.project_contributions where id = p_contribution_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  v_role := public.project_role(v.project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.author_id is distinct from uid and v_role not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.status not in ('draft', 'changes_requested') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  v_title := v.title;
+  if p_title is not null then
+    v_title := btrim(p_title);
+    if char_length(v_title) < 1 or char_length(v_title) > 160 then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+  end if;
+
+  update public.project_contributions
+     set title = v_title,
+         description = coalesce(p_description, description)
+   where id = p_contribution_id;
+
+  if p_files is not null then
+    if jsonb_typeof(p_files) is distinct from 'array' or jsonb_array_length(p_files) = 0 then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    if jsonb_array_length(p_files) > 500 then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    delete from public.contribution_files where contribution_id = p_contribution_id;
+    for v_file in select * from jsonb_array_elements(p_files) loop
+      v_path := btrim(coalesce(v_file ->> 'path', ''));
+      if not public.is_valid_file_path(v_path) then
+        return jsonb_build_object('status', 'invalid_input');
+      end if;
+      if v_path = any(v_paths) then
+        return jsonb_build_object('status', 'invalid_input');
+      end if;
+      v_paths := array_append(v_paths, v_path);
+      v_content := coalesce(v_file ->> 'content', '');
+      if octet_length(v_content) > 524288 then
+        return jsonb_build_object('status', 'invalid_input');
+      end if;
+      v_language := coalesce(nullif(v_file ->> 'language', ''), public.file_language_for_path(v_path));
+      begin
+        v_file_id := nullif(v_file ->> 'base_file_id', '')::uuid;
+      exception when invalid_text_representation then
+        return jsonb_build_object('status', 'invalid_input');
+      end;
+      if v_file_id is not null and not exists (select 1 from public.project_files where id = v_file_id and project_id = v.project_id) then
+        return jsonb_build_object('status', 'invalid_input');
+      end if;
+      begin
+        v_base_revision := nullif(v_file ->> 'base_revision', '')::integer;
+      exception when invalid_text_representation then
+        return jsonb_build_object('status', 'invalid_input');
+      end;
+      v_collaborative := coalesce((v_file ->> 'is_collaborative')::boolean, false);
+      insert into public.contribution_files (contribution_id, path, language, content, content_sha256, base_file_id, base_revision, is_collaborative)
+      values (p_contribution_id, v_path, v_language, v_content, encode(digest(v_content, 'sha256'), 'hex'), v_file_id, v_base_revision, v_collaborative);
+      v_count := v_count + 1;
+    end loop;
+  end if;
+
+  -- invalidate prior reviews when content changes
+  if p_files is not null then
+    delete from public.contribution_reviews where contribution_id = p_contribution_id;
+  end if;
+
+  update public.project_contributions
+     set status = 'draft',
+         reviewed_at = null
+   where id = p_contribution_id and status in ('changes_requested', 'approved');
+
+  return jsonb_build_object('status', 'ok', 'file_count', v_count);
+end;
+$$;
+
+-- submit_contribution
+create or replace function public.submit_contribution(p_contribution_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v record;
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  select id, project_id, author_id, status into v from public.project_contributions where id = p_contribution_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  v_role := public.project_role(v.project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.author_id is distinct from uid and v_role not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.status not in ('draft', 'changes_requested') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if not exists (select 1 from public.contribution_files where contribution_id = p_contribution_id) then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  update public.project_contributions
+     set status = 'open', submitted_at = now(), updated_at = now()
+   where id = p_contribution_id;
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (v.project_id, uid, 'contribution_submitted', 'contribution', p_contribution_id, jsonb_build_object('title', (select title from public.project_contributions where id = p_contribution_id)));
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- review_contribution
+create or replace function public.review_contribution(
+  p_contribution_id uuid,
+  p_decision text,
+  p_body text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v record;
+  v_role text;
+  v_event text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  if p_decision not in ('approved', 'changes_requested') then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  select id, project_id, author_id, status into v from public.project_contributions where id = p_contribution_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  if v.author_id = uid then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  v_role := public.project_role(v.project_id, uid);
+  if v_role is null or v_role in ('viewer') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.status not in ('open', 'changes_requested', 'approved') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  insert into public.contribution_reviews (contribution_id, reviewer_id, decision, body)
+  values (p_contribution_id, uid, p_decision, coalesce(p_body, ''));
+  update public.project_contributions
+     set status = case when p_decision = 'approved' then 'approved' else 'changes_requested' end,
+         reviewed_at = now(), updated_at = now()
+   where id = p_contribution_id;
+  v_event := case when p_decision = 'approved' then 'contribution_approved' else 'contribution_changes_requested' end;
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (v.project_id, uid, v_event, 'contribution', p_contribution_id, jsonb_build_object('decision', p_decision));
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- close_contribution
+create or replace function public.close_contribution(p_contribution_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v record;
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  select id, project_id, author_id, status into v from public.project_contributions where id = p_contribution_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  v_role := public.project_role(v.project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.author_id is distinct from uid and v_role not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.status = 'accepted' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  update public.project_contributions
+     set status = 'closed', closed_at = now(), closed_by = uid, updated_at = now()
+   where id = p_contribution_id;
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (v.project_id, uid, 'contribution_closed', 'contribution', p_contribution_id, '{}'::jsonb);
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- accept_contribution
+create or replace function public.accept_contribution(p_contribution_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v record;
+  v_role text;
+  v_project_id uuid;
+  v_safety_version_id uuid;
+  v_applied integer := 0;
+  v_deleted integer := 0;
+  v_added integer := 0;
+  v_cf record;
+  v_existing record;
+  v_file_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  select id, project_id, status, title into v from public.project_contributions where id = p_contribution_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  v_project_id := v.project_id;
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.status = 'accepted' then
+    return jsonb_build_object('status', 'already_accepted');
+  end if;
+  if v.status <> 'approved' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  -- conflict checks
+  for v_cf in select * from public.contribution_files where contribution_id = p_contribution_id loop
+    if v_cf.base_file_id is not null then
+      if not exists (
+        select 1 from public.project_files
+         where id = v_cf.base_file_id and project_id = v_project_id and revision = v_cf.base_revision
+      ) then
+        return jsonb_build_object('status', 'conflict');
+      end if;
+    else
+      if exists (select 1 from public.project_files where project_id = v_project_id and path = v_cf.path) then
+        return jsonb_build_object('status', 'conflict');
+      end if;
+    end if;
+  end loop;
+
+  perform pg_advisory_xact_lock(hashtext('restore:' || v_project_id::text));
+
+  -- safety checkpoint
+  insert into public.project_versions (project_id, version_type, title, description, created_by, scope, target_file_id, parent_version_id, restored_from_version_id, created_at)
+  values (v_project_id, 'checkpoint', null, 'Safety checkpoint before contribution acceptance', uid, 'project', null, null, null, now())
+  returning id into v_safety_version_id;
+
+  insert into public.project_version_files (version_id, file_id, path, language, content, content_sha256, byte_size, is_collaborative, collaborative_snapshot_id)
+  select v_safety_version_id, pf.id, pf.path, pf.language, pf.content,
+         encode(digest(pf.content, 'sha256'), 'hex'), octet_length(pf.content),
+         exists (select 1 from public.collaborative_documents cd where cd.file_id = pf.id),
+         (select cd.current_snapshot_id from public.collaborative_documents cd where cd.file_id = pf.id)
+    from public.project_files pf
+   where pf.project_id = v_project_id;
+
+  -- apply changes
+  for v_cf in select * from public.contribution_files where contribution_id = p_contribution_id loop
+    perform public.ensure_parent_folders(v_project_id, v_cf.path);
+    select id into v_existing from public.project_files where project_id = v_project_id and path = v_cf.path;
+    if found then
+      update public.project_files
+         set content = v_cf.content,
+             language = v_cf.language,
+             revision = revision + 1
+       where id = v_existing.id;
+      v_file_id := v_existing.id;
+    else
+      insert into public.project_files (project_id, path, language, content, revision)
+      values (v_project_id, v_cf.path, v_cf.language, v_cf.content, 1)
+      returning id into v_file_id;
+      v_added := v_added + 1;
+    end if;
+    v_applied := v_applied + 1;
+    delete from public.collaborative_documents where file_id = v_file_id;
+  end loop;
+
+  -- delete files not in contribution
+  for v_existing in
+    select id, path from public.project_files
+     where project_id = v_project_id
+       and path not in (select path from public.contribution_files where contribution_id = p_contribution_id)
+  loop
+    delete from public.collaborative_documents where file_id = v_existing.id;
+    delete from public.project_files where id = v_existing.id;
+    v_deleted := v_deleted + 1;
+  end loop;
+
+  update public.project_contributions
+     set status = 'accepted', accepted_by = uid, accepted_at = now(), updated_at = now()
+   where id = p_contribution_id;
+
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (v_project_id, uid, 'contribution_accepted', 'contribution', p_contribution_id, jsonb_build_object('title', v.title));
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'safety_version_id', v_safety_version_id,
+    'applied', v_applied,
+    'added', v_added,
+    'deleted', v_deleted
+  );
+end;
+$$;
+
+-- add_contribution_comment
+create or replace function public.add_contribution_comment(
+  p_contribution_id uuid,
+  p_body text,
+  p_file_path text default null,
+  p_line_number integer default null,
+  p_parent_comment_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v record;
+  v_role text;
+  v_body text := btrim(coalesce(p_body, ''));
+  v_comment_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  if char_length(v_body) < 1 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  select id, project_id into v from public.project_contributions where id = p_contribution_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  v_role := public.project_role(v.project_id, uid);
+  if v_role is null or v_role = 'viewer' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if p_parent_comment_id is not null then
+    if not exists (select 1 from public.contribution_comments where id = p_parent_comment_id and contribution_id = p_contribution_id) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+  end if;
+  if p_line_number is not null and p_line_number < 1 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  insert into public.contribution_comments (contribution_id, author_id, parent_comment_id, file_path, line_number, body)
+  values (p_contribution_id, uid, p_parent_comment_id, nullif(btrim(coalesce(p_file_path, '')), ''), p_line_number, v_body)
+  returning id into v_comment_id;
+  insert into public.project_activity (project_id, actor_id, event_type, entity_type, entity_id, metadata)
+  values (v.project_id, uid, 'contribution_commented', 'contribution', p_contribution_id, jsonb_build_object('comment_id', v_comment_id));
+  return jsonb_build_object('status', 'ok', 'comment_id', v_comment_id);
+end;
+$$;
+
+-- resolve_contribution_comment
+create or replace function public.resolve_contribution_comment(p_comment_id uuid, p_resolved boolean)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v record;
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  select cc.id, cc.contribution_id, cc.author_id, pc.project_id
+    into v
+    from public.contribution_comments cc
+    join public.project_contributions pc on pc.id = cc.contribution_id
+   where cc.id = p_comment_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  v_role := public.project_role(v.project_id, uid);
+  if v_role is null or v_role = 'viewer' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if v.author_id is distinct from uid and v_role not in ('owner', 'admin') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  if p_resolved then
+    update public.contribution_comments
+       set resolved_at = now(), resolved_by = uid
+     where id = p_comment_id;
+  else
+    update public.contribution_comments
+       set resolved_at = null, resolved_by = null
+     where id = p_comment_id;
+  end if;
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+
+-- grants
+revoke all on function public.create_contribution(uuid, text, text, uuid, jsonb) from public;
+revoke all on function public.create_contribution(uuid, text, text, uuid, jsonb) from anon;
+grant execute on function public.create_contribution(uuid, text, text, uuid, jsonb) to authenticated;
+
+revoke all on function public.update_contribution(uuid, text, text, jsonb) from public;
+revoke all on function public.update_contribution(uuid, text, text, jsonb) from anon;
+grant execute on function public.update_contribution(uuid, text, text, jsonb) to authenticated;
+
+revoke all on function public.submit_contribution(uuid) from public;
+revoke all on function public.submit_contribution(uuid) from anon;
+grant execute on function public.submit_contribution(uuid) to authenticated;
+
+revoke all on function public.review_contribution(uuid, text, text) from public;
+revoke all on function public.review_contribution(uuid, text, text) from anon;
+grant execute on function public.review_contribution(uuid, text, text) to authenticated;
+
+revoke all on function public.close_contribution(uuid) from public;
+revoke all on function public.close_contribution(uuid) from anon;
+grant execute on function public.close_contribution(uuid) to authenticated;
+
+revoke all on function public.accept_contribution(uuid) from public;
+revoke all on function public.accept_contribution(uuid) from anon;
+grant execute on function public.accept_contribution(uuid) to authenticated;
+
+revoke all on function public.add_contribution_comment(uuid, text, text, integer, uuid) from public;
+revoke all on function public.add_contribution_comment(uuid, text, text, integer, uuid) from anon;
+grant execute on function public.add_contribution_comment(uuid, text, text, integer, uuid) to authenticated;
+
+revoke all on function public.resolve_contribution_comment(uuid, boolean) from public;
+revoke all on function public.resolve_contribution_comment(uuid, boolean) from anon;
+grant execute on function public.resolve_contribution_comment(uuid, boolean) to authenticated;
+
 notify pgrst, 'reload schema';

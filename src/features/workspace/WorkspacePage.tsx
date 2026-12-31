@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Eye, FolderOpen, GitPullRequest, PencilLine, UsersRound, Users } from 'lucide-react';
+import { ArrowLeft, Eye, FolderOpen, PencilLine, UsersRound, Users } from 'lucide-react';
 import type { MembershipRole, Project, Team } from '@/types/models';
 import { projectService, teamService } from '@/services';
 import { useAuth } from '@/features/auth/AuthProvider';
@@ -13,6 +13,7 @@ import { cn } from '@/lib/cn';
 import { hasErrors, validateProject, type FieldErrors } from '@/lib/validation';
 import { FilesPanel } from './FilesPanel';
 import { VersionHistoryPanel } from './VersionHistoryPanel';
+import { ContributionsPanel } from './ContributionsPanel';
 import { MemberManagementModal } from './MemberManagementModal';
 import { TasksPanel } from './TasksPanel';
 
@@ -24,19 +25,14 @@ const tabs: Array<{ id: TabId; label: string; planned?: boolean }> = [
   { id: 'activity', label: 'Activity' },
   { id: 'history', label: 'History' },
   { id: 'preview', label: 'Preview', planned: true },
-  { id: 'review', label: 'Review', planned: true },
+  { id: 'review', label: 'Review' },
 ];
 
-const plannedPanels: Record<Exclude<TabId, 'files' | 'tasks' | 'activity' | 'history'>, { icon: typeof Eye; title: string; text: string }> = {
+const plannedPanels: Record<Exclude<TabId, 'files' | 'tasks' | 'activity' | 'history' | 'review'>, { icon: typeof Eye; title: string; text: string }> = {
   preview: {
     icon: Eye,
     title: 'Preview is planned',
     text: 'A live preview of the running project arrives with safe code execution in a later phase. Nothing runs in this build.',
-  },
-  review: {
-    icon: GitPullRequest,
-    title: 'Review is planned',
-    text: 'Change proposals, discussion and approval come after version history. This build does not track changes yet.',
   },
 };
 
@@ -197,7 +193,7 @@ export function WorkspacePage() {
 
   const canManage = project.role === 'owner' || project.role === 'admin';
   const isProjectOwner = project.role === 'owner';
-  const planned = tab === 'files' || tab === 'tasks' || tab === 'activity' || tab === 'history' ? null : plannedPanels[tab as 'preview' | 'review'];
+  const planned = tab === 'files' || tab === 'tasks' || tab === 'activity' || tab === 'history' || tab === 'review' ? null : plannedPanels[tab as 'preview'];
   const PlannedIcon = planned?.icon;
 
   return (
@@ -293,6 +289,8 @@ export function WorkspacePage() {
         {tab === 'activity' && <ActivityPanel project={project} />}
 
         {tab === 'history' && <VersionHistoryPanel project={project} canEdit={project.role !== 'viewer'} />}
+
+        {tab === 'review' && <ContributionsPanel project={project} canEdit={project.role !== 'viewer'} currentUserId={user?.id ?? null} />}
 
         {tab !== 'files' && tab !== 'tasks' && tab !== 'activity' && tab !== 'history' && planned && PlannedIcon && (
           <EmptyState
