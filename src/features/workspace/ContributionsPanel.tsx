@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { ContributionComment, ContributionDetail, ContributionReview, ContributionSummary, Project, ProjectVersionDetail, ProjectVersionFile } from '@/types/models';
 import { Badge, Button, EmptyState, ErrorState, Input, Modal, Skeleton, Textarea } from '@/components/ui';
 import { contributionService, versionService } from '@/services';
+import { invalidateCollaborativeDocuments } from './collaboration/config';
+import { supabase } from '@/lib/supabase';
 import { classifyFileChanges, type FileChange } from './versionDiff';
 import { diffLines, type DiffLine } from '@/lib/diff';
 import { formatDate, formatRelativeDate } from '@/lib/format';
@@ -407,7 +409,13 @@ export function ContributionsPanel({ project, canEdit, currentUserId }: Contribu
                   runAction(async () => {
                     const r = await contributionService.accept(detail.id);
                     if (r.ok) {
-                      await invalidateAndReload(detail.projectId);
+                      const inv = await invalidateCollaborativeDocuments(detail.projectId, null, async () => {
+                        const { data } = await (supabase as any).auth.getSession();
+                        return data?.session?.access_token ?? null;
+                      });
+                      if (inv.attempted && !inv.ok) {
+                        setActionError('Accepted, but live document invalidation could not be confirmed. Collaborators should reopen files.');
+                      }
                     }
                     if (r.ok) await openContribution(detail.id);
                     return r;
@@ -617,8 +625,3 @@ export function ContributionsPanel({ project, canEdit, currentUserId }: Contribu
   );
 }
 
-// helper to avoid unused import lint for invalidateCollaborativeDocuments? not used here.
-async function invalidateAndReload(projectId: string) {
-  // no-op placeholder; acceptance RPC already updates DB and invalidates collab docs.
-  void projectId;
-}

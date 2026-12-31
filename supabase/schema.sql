@@ -4317,6 +4317,7 @@ begin
   if p_contribution_id is null then
     return jsonb_build_object('status', 'invalid_input');
   end if;
+  perform pg_advisory_xact_lock(hashtext('contribution:' || p_contribution_id::text));
   select id, project_id, author_id, status into v
     from public.project_contributions where id = p_contribution_id;
   if not found then
@@ -4329,8 +4330,14 @@ begin
   if v.author_id is distinct from uid and v_role not in ('owner', 'admin') then
     return jsonb_build_object('status', 'not_allowed');
   end if;
-  if v.status not in ('draft', 'changes_requested') then
-    return jsonb_build_object('status', 'not_allowed');
+  if p_files is not null then
+    if v.status not in ('draft', 'changes_requested') then
+      return jsonb_build_object('status', 'not_allowed');
+    end if;
+  else
+    if v.status not in ('draft', 'changes_requested', 'approved') then
+      return jsonb_build_object('status', 'not_allowed');
+    end if;
   end if;
 
   v_title := v.title;
@@ -4388,15 +4395,14 @@ begin
     end loop;
   end if;
 
-  -- invalidate prior reviews when content changes
+  -- invalidate prior reviews and approval when content changes
   if p_files is not null then
     delete from public.contribution_reviews where contribution_id = p_contribution_id;
+    update public.project_contributions
+       set status = 'draft',
+           reviewed_at = null
+     where id = p_contribution_id and status in ('changes_requested', 'approved');
   end if;
-
-  update public.project_contributions
-     set status = 'draft',
-         reviewed_at = null
-   where id = p_contribution_id and status in ('changes_requested', 'approved');
 
   return jsonb_build_object('status', 'ok', 'file_count', v_count);
 end;
@@ -4417,6 +4423,7 @@ begin
   if uid is null then
     return jsonb_build_object('status', 'unauthenticated');
   end if;
+  perform pg_advisory_xact_lock(hashtext('contribution:' || p_contribution_id::text));
   select id, project_id, author_id, status into v from public.project_contributions where id = p_contribution_id;
   if not found then
     return jsonb_build_object('status', 'not_found');
@@ -4466,6 +4473,7 @@ begin
   if p_decision not in ('approved', 'changes_requested') then
     return jsonb_build_object('status', 'invalid_input');
   end if;
+  perform pg_advisory_xact_lock(hashtext('contribution:' || p_contribution_id::text));
   select id, project_id, author_id, status into v from public.project_contributions where id = p_contribution_id;
   if not found then
     return jsonb_build_object('status', 'not_found');
@@ -4508,6 +4516,7 @@ begin
   if uid is null then
     return jsonb_build_object('status', 'unauthenticated');
   end if;
+  perform pg_advisory_xact_lock(hashtext('contribution:' || p_contribution_id::text));
   select id, project_id, author_id, status into v from public.project_contributions where id = p_contribution_id;
   if not found then
     return jsonb_build_object('status', 'not_found');
@@ -4554,7 +4563,8 @@ begin
   if uid is null then
     return jsonb_build_object('status', 'unauthenticated');
   end if;
-  select id, project_id, status, title into v from public.project_contributions where id = p_contribution_id;
+  perform pg_advisory_xact_lock(hashtext('contribution:' || p_contribution_id::text));
+  select id, project_id, status, title, base_version_id into v from public.project_contributions where id = p_contribution_id;
   if not found then
     return jsonb_build_object('status', 'not_found');
   end if;
@@ -4585,6 +4595,30 @@ begin
       end if;
     end if;
   end loop;
+
+  -- reject if the project changed outside the contribution's tracked files
+  if v.base_version_id is not null then
+    if exists (
+      select 1
+        from public.project_files pf
+       where pf.project_id = v_project_id
+         and pf.path not in (select path from public.contribution_files where contribution_id = p_contribution_id)
+         and (
+           not exists (
+             select 1 from public.project_version_files pvf
+              where pvf.version_id = v.base_version_id and pvf.path = pf.path
+           )
+           or exists (
+             select 1 from public.project_version_files pvf
+              where pvf.version_id = v.base_version_id
+                and pvf.path = pf.path
+                and pvf.content_sha256 is distinct from encode(digest(pf.content, 'sha256'), 'hex')
+           )
+         )
+    ) then
+      return jsonb_build_object('status', 'conflict');
+    end if;
+  end if;
 
   perform pg_advisory_xact_lock(hashtext('restore:' || v_project_id::text));
 
@@ -4622,11 +4656,16 @@ begin
     delete from public.collaborative_documents where file_id = v_file_id;
   end loop;
 
-  -- delete files not in contribution
+  -- delete files removed by the contribution (only those known at the base version)
   for v_existing in
     select id, path from public.project_files
      where project_id = v_project_id
        and path not in (select path from public.contribution_files where contribution_id = p_contribution_id)
+       and v.base_version_id is not null
+       and exists (
+            select 1 from public.project_version_files pvf
+             where pvf.version_id = v.base_version_id and pvf.path = public.project_files.path
+       )
   loop
     delete from public.collaborative_documents where file_id = v_existing.id;
     delete from public.project_files where id = v_existing.id;

@@ -623,3 +623,23 @@ describe('supabase/schema.sql — Phase 11 contributions', () => {
     expect(schema).toContain('grant execute on function public.accept_contribution(uuid) to authenticated');
   });
 });
+
+describe('supabase/schema.sql — Phase 11.1 contribution stabilization', () => {
+  it('serializes contribution mutations with an advisory lock', () => {
+    for (const name of ['update_contribution', 'submit_contribution', 'review_contribution', 'close_contribution', 'accept_contribution']) {
+      expect(functionBody(name)).toContain("pg_advisory_xact_lock(hashtext('contribution:");
+    }
+  });
+
+  it('accept_contribution locks the project and keeps an idempotent accepted result', () => {
+    const body = functionBody('accept_contribution');
+    expect(body).toContain("hashtext('restore:'");
+    expect(body).toContain("'already_accepted'");
+  });
+
+  it('update_contribution gates content changes separately from metadata changes', () => {
+    const body = functionBody('update_contribution');
+    expect(body).toContain('if p_files is not null then');
+    expect(body).toContain("if v.status not in ('draft', 'changes_requested', 'approved')");
+  });
+});
