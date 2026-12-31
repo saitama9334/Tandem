@@ -430,3 +430,67 @@ describe('supabase/schema.sql — Phase 9.5C.1 durable collaboration persistence
     expect(schema).toContain('on delete cascade');
   });
 });
+
+describe('supabase/schema.sql — Phase 10.1 version history foundation', () => {
+  it('defines the three version history tables', () => {
+    expect(schema).toContain('create table if not exists public.project_versions (');
+    expect(schema).toContain('create table if not exists public.project_version_files (');
+    expect(schema).toContain('create table if not exists public.version_restore_events (');
+  });
+
+  it('supports checkpoint and named version types', () => {
+    expect(schema).toContain("check (version_type in ('checkpoint', 'named'))");
+    expect(schema).toContain('project_versions_named_requires_title');
+  });
+
+  it('tracks parent and restored-from relationships', () => {
+    expect(schema).toContain('parent_version_id uuid references public.project_versions (id) on delete set null');
+    expect(schema).toContain('restored_from_version_id uuid references public.project_versions (id) on delete set null');
+  });
+
+  it('stores per-file content and optional collaborative snapshot references', () => {
+    expect(schema).toContain('content text not null default \'\'');
+    expect(schema).toContain('content_sha256 text not null');
+    expect(schema).toContain('collaborative_snapshot_id uuid references public.collaborative_document_snapshots (id) on delete set null');
+    expect(schema).toContain('unique (version_id, path)');
+  });
+
+  it('records restore events with project and file scope', () => {
+    expect(schema).toContain("check (scope in ('project', 'file'))");
+    expect(schema).toContain('create table if not exists public.version_restore_events (');
+  });
+
+  it('enables RLS on every version history table', () => {
+    expect(schema).toContain('alter table public.project_versions enable row level security');
+    expect(schema).toContain('alter table public.project_version_files enable row level security');
+    expect(schema).toContain('alter table public.version_restore_events enable row level security');
+  });
+
+  it('revokes anonymous access on every version history table', () => {
+    expect(schema).toContain('revoke all on table public.project_versions from anon');
+    expect(schema).toContain('revoke all on table public.project_version_files from anon');
+    expect(schema).toContain('revoke all on table public.version_restore_events from anon');
+  });
+
+  it('allows members to read version history', () => {
+    expect(schema).toContain('project_versions_select_member');
+    expect(schema).toContain('project_version_files_select_member');
+    expect(schema).toContain('version_restore_events_select_member');
+  });
+
+  it('restricts named version creation to editors', () => {
+    expect(schema).toContain('project_versions_insert_editor_named');
+    expect(schema).toContain("public.project_role(project_id, auth.uid()) in ('owner', 'admin', 'member')");
+  });
+
+  it('keeps versions immutable from the client except through later functions', () => {
+    expect(schema).toContain('revoke update, delete on table public.project_versions from authenticated');
+    expect(schema).toContain('revoke insert, update, delete on table public.project_version_files from authenticated');
+  });
+
+  it('grants full access to the service role', () => {
+    expect(schema).toContain('grant select, insert, update, delete on table public.project_versions to service_role');
+    expect(schema).toContain('grant select, insert, update, delete on table public.project_version_files to service_role');
+    expect(schema).toContain('grant select, insert, update, delete on table public.version_restore_events to service_role');
+  });
+});

@@ -3201,4 +3201,127 @@ begin
 end;
 $$;
 
+-- =========================================================
+-- Phase 10.1: Version history foundation
+-- =========================================================
+-- User-facing version history is separate from Yjs persistence. These tables
+-- store meaningful, inspectable historical project states. Yjs updates remain
+-- the live document source of truth; versions reference them where useful.
+
+create table if not exists public.project_versions (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects (id) on delete cascade,
+  version_type text not null check (version_type in ('checkpoint', 'named')),
+  title text,
+  description text not null default '',
+  created_by uuid references public.profiles (id) on delete set null,
+  parent_version_id uuid references public.project_versions (id) on delete set null,
+  restored_from_version_id uuid references public.project_versions (id) on delete set null,
+  created_at timestamptz not null default now(),
+  constraint project_versions_named_requires_title
+    check (version_type <> 'named' or (title is not null and char_length(title) between 1 and 120))
+);
+
+create index if not exists project_versions_project_created_idx
+  on public.project_versions (project_id, created_at desc);
+
+create index if not exists project_versions_parent_idx
+  on public.project_versions (parent_version_id);
+
+create table if not exists public.project_version_files (
+  id uuid primary key default gen_random_uuid(),
+  version_id uuid not null references public.project_versions (id) on delete cascade,
+  file_id uuid references public.project_files (id) on delete set null,
+  path text not null,
+  language text not null default 'Plain text',
+  content text not null default '',
+  content_sha256 text not null,
+  byte_size integer not null default 0 check (byte_size >= 0),
+  is_collaborative boolean not null default false,
+  collaborative_snapshot_id uuid references public.collaborative_document_snapshots (id) on delete set null,
+  created_at timestamptz not null default now(),
+  unique (version_id, path)
+);
+
+create index if not exists project_version_files_version_idx
+  on public.project_version_files (version_id);
+
+create table if not exists public.version_restore_events (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects (id) on delete cascade,
+  version_id uuid not null references public.project_versions (id) on delete cascade,
+  restored_by uuid references public.profiles (id) on delete set null,
+  scope text not null check (scope in ('project', 'file')),
+  file_id uuid references public.project_files (id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists version_restore_events_project_created_idx
+  on public.version_restore_events (project_id, created_at desc);
+
+-- RLS
+alter table public.project_versions enable row level security;
+alter table public.project_version_files enable row level security;
+alter table public.version_restore_events enable row level security;
+
+drop policy if exists "project_versions_select_member" on public.project_versions;
+create policy "project_versions_select_member"
+  on public.project_versions for select to authenticated
+  using (public.is_project_member(project_id, auth.uid()));
+
+drop policy if exists "project_versions_insert_editor_named" on public.project_versions;
+create policy "project_versions_insert_editor_named"
+  on public.project_versions for insert to authenticated
+  with check (
+    version_type = 'named'
+    and title is not null
+    and public.project_role(project_id, auth.uid()) in ('owner', 'admin', 'member')
+  );
+
+drop policy if exists "project_version_files_select_member" on public.project_version_files;
+create policy "project_version_files_select_member"
+  on public.project_version_files for select to authenticated
+  using (
+    exists (
+      select 1 from public.project_versions v
+      where v.id = version_id
+        and public.is_project_member(v.project_id, auth.uid())
+    )
+  );
+
+drop policy if exists "version_restore_events_select_member" on public.version_restore_events;
+create policy "version_restore_events_select_member"
+  on public.version_restore_events for select to authenticated
+  using (public.is_project_member(project_id, auth.uid()));
+
+drop policy if exists "version_restore_events_insert_editor" on public.version_restore_events;
+create policy "version_restore_events_insert_editor"
+  on public.version_restore_events for insert to authenticated
+  with check (
+    public.project_role(project_id, auth.uid()) in ('owner', 'admin', 'member')
+  );
+
+grant select on table public.project_versions to authenticated;
+grant insert on table public.project_versions to authenticated;
+grant select on table public.project_version_files to authenticated;
+grant select, insert on table public.version_restore_events to authenticated;
+
+revoke update, delete on table public.project_versions from authenticated;
+revoke insert, update, delete on table public.project_version_files from authenticated;
+revoke update, delete on table public.version_restore_events from authenticated;
+
+revoke all on table public.project_versions from anon;
+revoke all on table public.project_version_files from anon;
+revoke all on table public.version_restore_events from anon;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant select, insert, update, delete on table public.project_versions to service_role;
+    grant select, insert, update, delete on table public.project_version_files to service_role;
+    grant select, insert, update, delete on table public.version_restore_events to service_role;
+  end if;
+end;
+$$;
+
 notify pgrst, 'reload schema';
