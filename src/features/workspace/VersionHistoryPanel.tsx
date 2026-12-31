@@ -1,8 +1,9 @@
-import { History, PencilLine, RefreshCw } from 'lucide-react';
+import { History, PencilLine, RefreshCw, RotateCcw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Project } from '@/types/models';
 import { Badge, Button, EmptyState, ErrorState, Input, Modal, Skeleton, Textarea } from '@/components/ui';
 import { useVersionHistory } from './useVersionHistory';
+import { versionService } from '@/services';
 import { VersionDiffView } from './VersionDiffView';
 import { formatDate, formatRelativeDate } from '@/lib/format';
 import { groupVersionsByDate } from './versionHistory';
@@ -22,6 +23,10 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
   const history = useVersionHistory(project.id);
   const [renameOpen, setRenameOpen] = useState(false);
   const [mode, setMode] = useState<'browse' | 'compare'>('browse');
+  const [projectRestoreOpen, setProjectRestoreOpen] = useState(false);
+  const [projectRestoring, setProjectRestoring] = useState(false);
+  const [projectRestoreError, setProjectRestoreError] = useState<string | null>(null);
+  const [projectRestoreSuccess, setProjectRestoreSuccess] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
   const [renameDescription, setRenameDescription] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
@@ -34,6 +39,23 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
   }, [history.detail?.id]);
 
   const groups = groupVersionsByDate(history.versions);
+
+  async function handleProjectRestore() {
+    if (!history.detail) return;
+    setProjectRestoring(true);
+    setProjectRestoreError(null);
+    const expectedUpdatedAt = null;
+    const result = await versionService.restoreProject(history.detail.id, expectedUpdatedAt);
+    setProjectRestoring(false);
+    if (!result.ok) {
+      setProjectRestoreError(result.error.message);
+      return;
+    }
+    setProjectRestoreSuccess(
+      `Project restored. ${result.data.restored} files updated, ${result.data.added} added, ${result.data.deleted} removed.`,
+    );
+    setProjectRestoreOpen(false);
+  }
 
   async function handleRename() {
     if (!history.detail || !canEdit || history.detail.versionType !== 'named') return;
@@ -129,7 +151,7 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
       </div>
 
       {mode === 'compare' ? (
-        <VersionDiffView versions={history.versions} onBack={() => setMode('browse')} />
+        <VersionDiffView versions={history.versions} canEdit={canEdit} onBack={() => setMode('browse')} />
       ) : history.versions.length === 0 ? (
         <EmptyState
           compact
@@ -237,6 +259,16 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
                         Edit
                       </Button>
                     )}
+                    {canEdit && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        iconLeft={<RotateCcw size={13} aria-hidden="true" />}
+                        onClick={() => { setProjectRestoreError(null); setProjectRestoreSuccess(null); setProjectRestoreOpen(true); }}
+                      >
+                        Restore project
+                      </Button>
+                    )}
                   </div>
 
                   {history.detail.description && (
@@ -265,6 +297,12 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
                   {history.updateError && (
                     <div className="version-history__banner">
                       <span>{history.updateError}</span>
+                    </div>
+                  )}
+
+                  {projectRestoreSuccess && (
+                    <div className="version-history__banner" style={{ background: 'var(--success-soft, rgba(34,197,94,0.12))', color: 'var(--ink-2)' }}>
+                      <span>{projectRestoreSuccess}</span>
                     </div>
                   )}
 
@@ -335,6 +373,45 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
             value={renameDescription}
             onChange={(event) => setRenameDescription(event.target.value)}
           />
+        </div>
+      </Modal>
+
+      <Modal
+        open={projectRestoreOpen}
+        onClose={() => (projectRestoring ? undefined : setProjectRestoreOpen(false))}
+        title="Restore entire project"
+        description="Replace all project files with the selected historical version."
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setProjectRestoreOpen(false)} disabled={projectRestoring}>
+              Cancel
+            </Button>
+            <Button loading={projectRestoring} onClick={() => void handleProjectRestore()}>
+              Restore Project
+            </Button>
+          </>
+        }
+      >
+        <div className="prj-form">
+          {projectRestoreError && (
+            <div className="version-history__banner">
+              <span>{projectRestoreError}</span>
+            </div>
+          )}
+          {history.detail && (
+            <>
+              <p className="version-history__detail-desc">
+                Source version: {versionTitle(history.detail)}
+              </p>
+              <p className="version-history__detail-desc">
+                Files in snapshot: {history.detail.fileCount}
+              </p>
+            </>
+          )}
+          <p className="version-history__detail-desc">
+            A safety checkpoint of the current project state will be created first. Files not present in the snapshot will be removed. This cannot be undone except by restoring again.
+          </p>
         </div>
       </Modal>
     </div>

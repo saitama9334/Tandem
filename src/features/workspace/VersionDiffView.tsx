@@ -1,8 +1,9 @@
-import { ArrowLeft, FileCode2, GitCompare } from 'lucide-react';
-import { useMemo } from 'react';
+import { ArrowLeft, FileCode2, GitCompare, RotateCcw } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import type { ProjectVersionSummary } from '@/types/models';
-import { Badge, Button, EmptyState, ErrorState, Select, Skeleton } from '@/components/ui';
+import { Badge, Button, EmptyState, ErrorState, Modal, Select, Skeleton } from '@/components/ui';
 import { useVersionDiff } from './useVersionDiff';
+import { versionService } from '@/services';
 import { formatDate } from '@/lib/format';
 import './versionHistory.css';
 
@@ -13,6 +14,7 @@ function versionTitle(version: { versionType: string; title: string | null }): s
 
 interface VersionDiffViewProps {
   versions: ProjectVersionSummary[];
+  canEdit: boolean;
   onBack: () => void;
 }
 
@@ -37,9 +39,28 @@ const STATUS_TONE: Record<string, 'warn' | 'danger' | 'neutral' | 'accent' | 'in
   renamed: 'accent',
 };
 
-export function VersionDiffView({ versions, onBack }: VersionDiffViewProps) {
+export function VersionDiffView({ versions, canEdit, onBack }: VersionDiffViewProps) {
   const diff = useVersionDiff(versions);
   const filtered = diff.filteredChanges;
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreSuccess, setRestoreSuccess] = useState<string | null>(null);
+
+  async function handleRestoreFile() {
+    if (!diff.selectedChange || !diff.baseId) return;
+    const expectedRevision = null;
+    setRestoring(true);
+    setRestoreError(null);
+    const result = await versionService.restoreFile(diff.baseId, diff.selectedChange.path, expectedRevision);
+    setRestoring(false);
+    if (!result.ok) {
+      setRestoreError(result.error.message);
+      return;
+    }
+    setRestoreSuccess(`File restored. New revision ${result.data.revision}.`);
+    setRestoreOpen(false);
+  }
 
   const sortedVersions = useMemo(
     () => [...versions].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
@@ -202,6 +223,20 @@ export function VersionDiffView({ versions, onBack }: VersionDiffViewProps) {
                     )}
                   </div>
 
+                  {canEdit && diff.baseId && diff.selectedPath && (
+                    <div className="version-diff__file-actions">
+                      <Button size="sm" variant="secondary" iconLeft={<RotateCcw size={13} aria-hidden="true" />} onClick={() => { setRestoreError(null); setRestoreSuccess(null); setRestoreOpen(true); }}>
+                        Restore this file
+                      </Button>
+                    </div>
+                  )}
+
+                  {restoreSuccess && (
+                    <div className="version-history__banner" style={{ background: 'var(--success-soft, rgba(34,197,94,0.12))', color: 'var(--ink-2)' }}>
+                      <span>{restoreSuccess}</span>
+                    </div>
+                  )}
+
                   {diff.baseMissing && (
                     <div className="version-history__banner">
                       <span>Base version does not contain this file.</span>
@@ -250,6 +285,41 @@ export function VersionDiffView({ versions, onBack }: VersionDiffViewProps) {
           </div>
         </>
       )}
+
+      <Modal
+        open={restoreOpen}
+        onClose={() => (restoring ? undefined : setRestoreOpen(false))}
+        title="Restore this file"
+        description="Replace the current file content with the version from the older snapshot."
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRestoreOpen(false)} disabled={restoring}>
+              Cancel
+            </Button>
+            <Button loading={restoring} onClick={() => void handleRestoreFile()}>
+              Restore File
+            </Button>
+          </>
+        }
+      >
+        <div className="prj-form">
+          {restoreError && (
+            <div className="version-history__banner">
+              <span>{restoreError}</span>
+            </div>
+          )}
+          <p className="version-history__detail-desc">
+            File: <span className="mono">{diff.selectedPath}</span>
+          </p>
+          <p className="version-history__detail-desc">
+            Source version: {diff.baseVersion ? versionTitle(diff.baseVersion) : ''}
+          </p>
+          <p className="version-history__detail-desc">
+            The current file content will be replaced. A safety checkpoint of the current project state will be created first.
+          </p>
+        </div>
+      </Modal>
     </div>
   );
 }

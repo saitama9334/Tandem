@@ -196,6 +196,46 @@ describe('versionService getFileContent', () => {
   });
 });
 
+describe('versionService restoreFile', () => {
+  it('calls restore_project_file RPC', async () => {
+    rpc.mockResolvedValue({ data: { status: 'ok', revision: 3, safety_version_id: 'sv-1' }, error: null });
+    const service = createSupabaseVersionService();
+    const result = await service.restoreFile(VERSION_ID, 'src/app.ts', 2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.revision).toBe(3);
+    expect(rpc).toHaveBeenCalledWith('restore_project_file', {
+      p_version_id: VERSION_ID,
+      p_file_path: 'src/app.ts',
+      p_expected_revision: 2,
+    });
+  });
+
+  it('reports permission errors', async () => {
+    rpc.mockResolvedValue({ data: { status: 'not_allowed' }, error: null });
+    const service = createSupabaseVersionService();
+    const result = await service.restoreFile(VERSION_ID, 'src/app.ts', null);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('not_allowed');
+  });
+});
+
+describe('versionService restoreProject', () => {
+  it('calls restore_project RPC', async () => {
+    rpc.mockResolvedValue({ data: { status: 'ok', restored: 2, added: 1, deleted: 0, safety_version_id: 'sv-2' }, error: null });
+    const service = createSupabaseVersionService();
+    const result = await service.restoreProject(VERSION_ID, null);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.restored).toBe(2);
+    expect(rpc).toHaveBeenCalledWith('restore_project', {
+      p_version_id: VERSION_ID,
+      p_expected_updated_at: null,
+    });
+  });
+});
+
 describe('versionService updateMetadata', () => {
   it('renames a named version', async () => {
     rpc.mockResolvedValue({ data: { status: 'ok' }, error: null });

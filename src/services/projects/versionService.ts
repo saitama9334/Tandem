@@ -15,6 +15,8 @@ export interface VersionService {
   list(projectId: string, options?: { filter?: VersionFilter; limit?: number; offset?: number }): Promise<AsyncResult<VersionPage>>;
   get(versionId: string): Promise<AsyncResult<ProjectVersionDetail>>;
   getFileContent(versionId: string, path: string): Promise<AsyncResult<ProjectVersionFileContent | null>>;
+  restoreFile(versionId: string, filePath: string, expectedRevision: number | null): Promise<AsyncResult<{ revision: number; safetyVersionId: string }>>;
+  restoreProject(versionId: string, expectedUpdatedAt: string | null): Promise<AsyncResult<{ restored: number; added: number; deleted: number; safetyVersionId: string }>>;
   updateMetadata(versionId: string, title: string, description: string): Promise<AsyncResult<null>>;
 }
 
@@ -224,6 +226,66 @@ export function createSupabaseVersionService(): VersionService {
         byteSize: row.byte_size,
         contentSha256: row.content_sha256,
         isCollaborative: row.is_collaborative,
+      });
+    },
+
+    async restoreFile(versionId, filePath, expectedRevision) {
+      if (!supabase) return notConfigured<{ revision: number; safetyVersionId: string }>();
+      if (!isUuid(versionId)) return serviceFail('not_found', 'That version could not be found.');
+      const uid = await currentUserId();
+      if (!uid) return serviceFail('session_expired', 'Your session has ended. Sign in again.');
+
+      const { data, error } = await supabase.rpc('restore_project_file', {
+        p_version_id: versionId,
+        p_file_path: filePath,
+        p_expected_revision: expectedRevision,
+      });
+      if (error) {
+        if (error.code === 'PGRST202') {
+          return serviceFail('not_configured', 'The database is missing the restore functions. Run supabase/schema.sql and try again.');
+        }
+        return { ok: false, error: mapDataError(error, 'The file could not be restored. Try again.') };
+      }
+      const result = (data ?? {}) as { status?: string; revision?: number; safety_version_id?: string; current_revision?: number };
+      if (result.status === 'unauthenticated') return serviceFail('session_expired', 'Your session has ended. Sign in again.');
+      if (result.status === 'not_allowed') return serviceFail('not_allowed', 'You do not have permission to restore this file.');
+      if (result.status === 'not_found') return serviceFail('not_found', 'That version or file could not be found.');
+      if (result.status === 'invalid_input') return serviceFail('invalid_input', 'Check the file path and try again.');
+      if (result.status === 'conflict') {
+        return serviceFail('conflict', 'The file changed since you opened it. Refresh and try again.');
+      }
+      if (result.status !== 'ok') return serviceFail('request_failed', 'The file could not be restored. Try again.');
+      return serviceOk({ revision: Number(result.revision ?? 0), safetyVersionId: String(result.safety_version_id ?? '') });
+    },
+
+    async restoreProject(versionId, expectedUpdatedAt) {
+      if (!supabase) return notConfigured<{ restored: number; added: number; deleted: number; safetyVersionId: string }>();
+      if (!isUuid(versionId)) return serviceFail('not_found', 'That version could not be found.');
+      const uid = await currentUserId();
+      if (!uid) return serviceFail('session_expired', 'Your session has ended. Sign in again.');
+
+      const { data, error } = await supabase.rpc('restore_project', {
+        p_version_id: versionId,
+        p_expected_updated_at: expectedUpdatedAt,
+      });
+      if (error) {
+        if (error.code === 'PGRST202') {
+          return serviceFail('not_configured', 'The database is missing the restore functions. Run supabase/schema.sql and try again.');
+        }
+        return { ok: false, error: mapDataError(error, 'The project could not be restored. Try again.') };
+      }
+      const result = (data ?? {}) as { status?: string; restored?: number; added?: number; deleted?: number; safety_version_id?: string };
+      if (result.status === 'unauthenticated') return serviceFail('session_expired', 'Your session has ended. Sign in again.');
+      if (result.status === 'not_allowed') return serviceFail('not_allowed', 'You do not have permission to restore this project.');
+      if (result.status === 'not_found') return serviceFail('not_found', 'That version could not be found.');
+      if (result.status === 'invalid_input') return serviceFail('invalid_input', 'Check the version and try again.');
+      if (result.status === 'conflict') return serviceFail('conflict', 'The project changed since you previewed it. Refresh and try again.');
+      if (result.status !== 'ok') return serviceFail('request_failed', 'The project could not be restored. Try again.');
+      return serviceOk({
+        restored: Number(result.restored ?? 0),
+        added: Number(result.added ?? 0),
+        deleted: Number(result.deleted ?? 0),
+        safetyVersionId: String(result.safety_version_id ?? ''),
       });
     },
 

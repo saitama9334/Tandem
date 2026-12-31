@@ -581,3 +581,16 @@ describe('supabase/schema.sql — Phase 10.3 named versions', () => {
     expect(schema).toContain('grant execute on function public.update_project_named_version(uuid, text, text) to authenticated');
   });
 });
+
+
+describe("supabase/schema.sql — Phase 10.6 version restoration", () => {
+  it("creates restore RPCs", () => {
+    expect(schema).toContain("create or replace function public.restore_project_file(");
+    expect(schema).toContain("create or replace function public.restore_project(");
+  });
+
+  it("grants restore RPCs to authenticated users", () => {
+    expect(schema).toContain("grant execute on function public.restore_project_file(uuid, text, integer) to authenticated");
+    expect(schema).toContain("grant execute on function public.restore_project(uuid, timestamptz) to authenticated");
+  });
+});

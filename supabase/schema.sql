@@ -3784,4 +3784,224 @@ revoke all on function public.update_project_named_version(uuid, text, text) fro
 revoke all on function public.update_project_named_version(uuid, text, text) from anon;
 grant execute on function public.update_project_named_version(uuid, text, text) to authenticated;
 
+-- =========================================================
+-- Phase 10.6: Version restoration
+-- =========================================================
+
+create or replace function public.restore_project_file(
+  p_version_id uuid,
+  p_file_path text,
+  p_expected_revision integer default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_version record;
+  v_vf record;
+  v_project_id uuid;
+  v_role text;
+  v_current record;
+  v_path text := btrim(coalesce(p_file_path, ''));
+  v_content text;
+  v_language text;
+  v_new_revision integer;
+  v_safety_version_id uuid;
+  v_collab boolean;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  if p_version_id is null or v_path = '' then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  select id, project_id into v_version
+    from public.project_versions where id = p_version_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  v_project_id := v_version.project_id;
+
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  select id, version_id, path, language, content, content_sha256, is_collaborative
+    into v_vf
+    from public.project_version_files
+   where version_id = p_version_id and path = v_path
+   limit 1;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_content := coalesce(v_vf.content, '');
+  v_language := coalesce(v_vf.language, 'Plain text');
+  v_collab := coalesce(v_vf.is_collaborative, false);
+
+  select id, revision into v_current
+    from public.project_files
+   where project_id = v_project_id and path = v_path;
+
+  if found then
+    if p_expected_revision is not null and v_current.revision <> p_expected_revision then
+      return jsonb_build_object('status', 'conflict', 'current_revision', v_current.revision);
+    end if;
+  end if;
+
+  insert into public.project_versions (project_id, version_type, title, description, created_by, scope, target_file_id, parent_version_id, restored_from_version_id, created_at)
+  values (v_project_id, 'checkpoint', null, 'Safety checkpoint before file restore', uid, 'project', null, null, null, now())
+  returning id into v_safety_version_id;
+
+  insert into public.project_version_files (version_id, file_id, path, language, content, content_sha256, byte_size, is_collaborative, collaborative_snapshot_id)
+  select v_safety_version_id, pf.id, pf.path, pf.language, pf.content,
+         encode(digest(pf.content, 'sha256'), 'hex'), octet_length(pf.content),
+         exists (select 1 from public.collaborative_documents cd where cd.file_id = pf.id),
+         (select cd.current_snapshot_id from public.collaborative_documents cd where cd.file_id = pf.id)
+    from public.project_files pf
+   where pf.project_id = v_project_id;
+
+  if v_current.id is not null then
+    update public.project_files
+       set content = v_content,
+           language = v_language,
+           revision = revision + 1
+     where id = v_current.id
+       and (p_expected_revision is null or revision = p_expected_revision)
+    returning revision into v_new_revision;
+    if not found then
+      select revision into v_current.revision from public.project_files where id = v_current.id;
+      return jsonb_build_object('status', 'conflict', 'current_revision', v_current.revision);
+    end if;
+  else
+    insert into public.project_files (project_id, path, language, content, revision)
+    values (v_project_id, v_path, v_language, v_content, 1)
+    returning id, revision into v_current.id, v_new_revision;
+  end if;
+
+  if v_collab then
+    delete from public.collaborative_documents where file_id = v_current.id;
+  end if;
+
+  insert into public.version_restore_events (project_id, version_id, restored_by, scope, file_id)
+  values (v_project_id, p_version_id, uid, 'file', v_current.id);
+
+  return jsonb_build_object('status', 'ok', 'revision', v_new_revision, 'safety_version_id', v_safety_version_id);
+end;
+$$;
+
+create or replace function public.restore_project(
+  p_version_id uuid,
+  p_expected_updated_at timestamptz default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v_version record;
+  v_project_id uuid;
+  v_role text;
+  v_safety_version_id uuid;
+  v_max_updated timestamptz;
+  v_restored_count integer := 0;
+  v_deleted_count integer := 0;
+  v_added_count integer := 0;
+  v_vf record;
+  v_existing record;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  if p_version_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  select id, project_id into v_version
+    from public.project_versions where id = p_version_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  v_project_id := v_version.project_id;
+
+  v_role := public.project_role(v_project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  select max(updated_at) into v_max_updated from public.project_files where project_id = v_project_id;
+  if p_expected_updated_at is not null and v_max_updated is distinct from p_expected_updated_at then
+    return jsonb_build_object('status', 'conflict');
+  end if;
+
+  insert into public.project_versions (project_id, version_type, title, description, created_by, scope, target_file_id, parent_version_id, restored_from_version_id, created_at)
+  values (v_project_id, 'checkpoint', null, 'Safety checkpoint before project restore', uid, 'project', null, null, null, now())
+  returning id into v_safety_version_id;
+
+  insert into public.project_version_files (version_id, file_id, path, language, content, content_sha256, byte_size, is_collaborative, collaborative_snapshot_id)
+  select v_safety_version_id, pf.id, pf.path, pf.language, pf.content,
+         encode(digest(pf.content, 'sha256'), 'hex'), octet_length(pf.content),
+         exists (select 1 from public.collaborative_documents cd where cd.file_id = pf.id),
+         (select cd.current_snapshot_id from public.collaborative_documents cd where cd.file_id = pf.id)
+    from public.project_files pf
+   where pf.project_id = v_project_id;
+
+  for v_vf in
+    select path, language, content, is_collaborative from public.project_version_files where version_id = p_version_id
+  loop
+    select id into v_existing from public.project_files where project_id = v_project_id and path = v_vf.path;
+    if found then
+      update public.project_files
+         set content = coalesce(v_vf.content, ''),
+             language = coalesce(v_vf.language, 'Plain text'),
+             revision = revision + 1
+       where project_id = v_project_id and path = v_vf.path;
+      v_restored_count := v_restored_count + 1;
+    else
+      insert into public.project_files (project_id, path, language, content, revision)
+      values (v_project_id, v_vf.path, coalesce(v_vf.language, 'Plain text'), coalesce(v_vf.content, ''), 1);
+      v_restored_count := v_restored_count + 1;
+      v_added_count := v_added_count + 1;
+    end if;
+    delete from public.collaborative_documents
+     where file_id in (select id from public.project_files where project_id = v_project_id and path = v_vf.path);
+  end loop;
+
+  for v_existing in
+    select id, path from public.project_files where project_id = v_project_id
+      and path not in (select path from public.project_version_files where version_id = p_version_id)
+  loop
+    delete from public.collaborative_documents where file_id = v_existing.id;
+    delete from public.project_files where id = v_existing.id;
+    v_deleted_count := v_deleted_count + 1;
+  end loop;
+
+  insert into public.version_restore_events (project_id, version_id, restored_by, scope, file_id)
+  values (v_project_id, p_version_id, uid, 'project', null);
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'safety_version_id', v_safety_version_id,
+    'restored', v_restored_count,
+    'added', v_added_count,
+    'deleted', v_deleted_count
+  );
+end;
+$$;
+
+revoke all on function public.restore_project_file(uuid, text, integer) from public;
+revoke all on function public.restore_project_file(uuid, text, integer) from anon;
+grant execute on function public.restore_project_file(uuid, text, integer) to authenticated;
+
+revoke all on function public.restore_project(uuid, timestamptz) from public;
+revoke all on function public.restore_project(uuid, timestamptz) from anon;
+grant execute on function public.restore_project(uuid, timestamptz) to authenticated;
+
 notify pgrst, 'reload schema';
