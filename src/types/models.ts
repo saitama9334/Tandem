@@ -270,6 +270,16 @@ export interface ProjectVersionFile {
   createdAt: string;
 }
 
+export interface ProjectVersionFileContent {
+  versionId: string;
+  path: string;
+  language: string;
+  content: string;
+  byteSize: number;
+  contentSha256: string;
+  isCollaborative: boolean;
+}
+
 export interface ProjectVersionDetail extends ProjectVersionSummary {
   files: ProjectVersionFile[];
 }

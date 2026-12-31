@@ -157,6 +157,45 @@ describe('versionService get', () => {
   });
 });
 
+describe('versionService getFileContent', () => {
+  it('loads file content from a version', async () => {
+    from.mockImplementation((table: string) => {
+      if (table === 'project_version_files') {
+        return chain({
+          data: [
+            {
+              version_id: VERSION_ID,
+              path: 'src/app.ts',
+              language: 'TypeScript',
+              content: 'export const x = 1;',
+              byte_size: 20,
+              content_sha256: 'abc123',
+              is_collaborative: false,
+            },
+          ],
+          error: null,
+        });
+      }
+      return chain({ data: [], error: null });
+    });
+    const service = createSupabaseVersionService();
+    const result = await service.getFileContent(VERSION_ID, 'src/app.ts');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data?.content).toBe('export const x = 1;');
+    expect(result.data?.contentSha256).toBe('abc123');
+  });
+
+  it('returns null when the file is missing', async () => {
+    from.mockImplementation(() => chain({ data: [], error: null }));
+    const service = createSupabaseVersionService();
+    const result = await service.getFileContent(VERSION_ID, 'missing.ts');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toBeNull();
+  });
+});
+
 describe('versionService updateMetadata', () => {
   it('renames a named version', async () => {
     rpc.mockResolvedValue({ data: { status: 'ok' }, error: null });

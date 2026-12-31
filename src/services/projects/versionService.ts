@@ -2,6 +2,7 @@ import type {
   AsyncResult,
   ProjectVersionDetail,
   ProjectVersionFile,
+  ProjectVersionFileContent,
   ProjectVersionSummary,
   VersionFilter,
   VersionPage,
@@ -13,6 +14,7 @@ import { isUuid, mapDataError, notConfigured, serviceFail, serviceOk, supabase }
 export interface VersionService {
   list(projectId: string, options?: { filter?: VersionFilter; limit?: number; offset?: number }): Promise<AsyncResult<VersionPage>>;
   get(versionId: string): Promise<AsyncResult<ProjectVersionDetail>>;
+  getFileContent(versionId: string, path: string): Promise<AsyncResult<ProjectVersionFileContent | null>>;
   updateMetadata(versionId: string, title: string, description: string): Promise<AsyncResult<null>>;
 }
 
@@ -186,6 +188,43 @@ export function createSupabaseVersionService(): VersionService {
 
       const summary = mapVersionRow(versionRow, names, new Map([[versionRow.id, files.length]]));
       return serviceOk<ProjectVersionDetail>({ ...summary, files });
+    },
+
+    async getFileContent(versionId, path) {
+      if (!supabase) return notConfigured<ProjectVersionFileContent | null>();
+      if (!isUuid(versionId)) return serviceFail('not_found', 'That version could not be found.');
+      const uid = await currentUserId();
+      if (!uid) return serviceFail('session_expired', 'Your session has ended. Sign in again.');
+      if (!path) return serviceOk<ProjectVersionFileContent | null>(null);
+
+      const { data, error } = await supabase
+        .from('project_version_files')
+        .select('version_id, path, language, content, byte_size, content_sha256, is_collaborative')
+        .eq('version_id', versionId)
+        .eq('path', path)
+        .limit(1);
+      if (error) {
+        return { ok: false, error: mapDataError(error, 'That file could not be loaded. Try again.') };
+      }
+      const row = ((data ?? []) as unknown as Array<{
+        version_id: string;
+        path: string;
+        language: string;
+        content: string | null;
+        byte_size: number;
+        content_sha256: string;
+        is_collaborative: boolean;
+      }>)[0];
+      if (!row) return serviceOk<ProjectVersionFileContent | null>(null);
+      return serviceOk<ProjectVersionFileContent | null>({
+        versionId: row.version_id,
+        path: row.path,
+        language: row.language,
+        content: row.content ?? '',
+        byteSize: row.byte_size,
+        contentSha256: row.content_sha256,
+        isCollaborative: row.is_collaborative,
+      });
     },
 
     async updateMetadata(versionId, title, description) {

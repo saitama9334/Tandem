@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import type { Project } from '@/types/models';
 import { Badge, Button, EmptyState, ErrorState, Input, Modal, Skeleton, Textarea } from '@/components/ui';
 import { useVersionHistory } from './useVersionHistory';
+import { VersionDiffView } from './VersionDiffView';
 import { formatDate, formatRelativeDate } from '@/lib/format';
 import { groupVersionsByDate } from './versionHistory';
 import './versionHistory.css';
@@ -12,7 +13,7 @@ interface VersionHistoryPanelProps {
   canEdit: boolean;
 }
 
-function versionTitle(version: { versionType: string; title: string | null }): string {
+export function versionTitle(version: { versionType: string; title: string | null }): string {
   if (version.versionType === 'named') return version.title ?? 'Named version';
   return 'Automatic checkpoint';
 }
@@ -20,6 +21,7 @@ function versionTitle(version: { versionType: string; title: string | null }): s
 export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelProps) {
   const history = useVersionHistory(project.id);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [mode, setMode] = useState<'browse' | 'compare'>('browse');
   const [renameTitle, setRenameTitle] = useState('');
   const [renameDescription, setRenameDescription] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
@@ -70,9 +72,26 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
   return (
     <div className="version-history">
       <div className="version-history__head">
-        <h2 className="version-history__title">Version history</h2>
+        <h2 className="version-history__title">{mode === 'browse' ? 'Version history' : 'Compare versions'}</h2>
         <div className="version-history__head-actions">
-          <div className="version-history__filters" role="group" aria-label="Version filters">
+          <div className="version-history__filters" role="group" aria-label="History mode">
+            <button
+              type="button"
+              className={`version-history__filter${mode === 'browse' ? ' is-active' : ''}`}
+              onClick={() => setMode('browse')}
+            >
+              Browse
+            </button>
+            <button
+              type="button"
+              className={`version-history__filter${mode === 'compare' ? ' is-active' : ''}`}
+              onClick={() => setMode('compare')}
+            >
+              Compare
+            </button>
+          </div>
+          {mode === 'browse' && (
+            <div className="version-history__filters" role="group" aria-label="Version filters">
             <button
               type="button"
               className={`version-history__filter${history.filter === 'all' ? ' is-active' : ''}`}
@@ -95,18 +114,23 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
               Checkpoints
             </button>
           </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            iconLeft={<RefreshCw size={13} aria-hidden="true" />}
-            onClick={() => void history.reload()}
-          >
-            Refresh
-          </Button>
+          )}
+          {mode === 'browse' && (
+            <Button
+              size="sm"
+              variant="ghost"
+              iconLeft={<RefreshCw size={13} aria-hidden="true" />}
+              onClick={() => void history.reload()}
+            >
+              Refresh
+            </Button>
+          )}
         </div>
       </div>
 
-      {history.versions.length === 0 ? (
+      {mode === 'compare' ? (
+        <VersionDiffView versions={history.versions} onBack={() => setMode('browse')} />
+      ) : history.versions.length === 0 ? (
         <EmptyState
           compact
           icon={<History size={18} />}
