@@ -3519,4 +3519,269 @@ begin
 end;
 $$;
 
+-- =========================================================
+-- Phase 10.3: named versions and milestone management
+-- =========================================================
+
+alter table public.project_versions
+  add column if not exists scope text not null default 'project';
+
+alter table public.project_versions
+  add column if not exists target_file_id uuid references public.project_files (id) on delete set null;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'project_versions_scope_check'
+  ) then
+    alter table public.project_versions
+      add constraint project_versions_scope_check check (scope in ('project', 'file'));
+  end if;
+end;
+$$;
+
+create or replace function public.create_project_named_version(
+  p_project_id uuid,
+  p_created_by uuid,
+  p_title text,
+  p_description text default '',
+  p_scope text default 'project',
+  p_target_file_id uuid default null,
+  p_files jsonb default '[]'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_project_exists boolean;
+  v_role text;
+  v_title text := btrim(coalesce(p_title, ''));
+  v_scope text := coalesce(p_scope, 'project');
+  v_file jsonb;
+  v_path text;
+  v_content text;
+  v_language text;
+  v_file_id uuid;
+  v_snapshot_id uuid;
+  v_collaborative boolean;
+  v_latest_version_id uuid;
+  v_latest_named_id uuid;
+  v_duplicate boolean;
+  v_version_id uuid;
+  v_created_at timestamptz;
+  v_count integer := 0;
+  v_paths text[] := array[]::text[];
+begin
+  if p_project_id is null then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if p_created_by is null then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  select exists (select 1 from public.projects where id = p_project_id) into v_project_exists;
+  if not v_project_exists then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  v_role := public.project_role(p_project_id, p_created_by);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+
+  if char_length(v_title) < 1 or char_length(v_title) > 120 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if v_scope not in ('project', 'file') then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if jsonb_typeof(p_files) is distinct from 'array' or jsonb_array_length(p_files) = 0 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+  if jsonb_array_length(p_files) > 500 then
+    return jsonb_build_object('status', 'invalid_input');
+  end if;
+
+  if v_scope = 'file' then
+    if p_target_file_id is null then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    if not exists (select 1 from public.project_files where id = p_target_file_id and project_id = p_project_id) then
+      return jsonb_build_object('status', 'not_found');
+    end if;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('project_named_version:' || p_project_id::text));
+
+  select id into v_latest_version_id
+    from public.project_versions
+   where project_id = p_project_id
+   order by created_at desc, id desc
+   limit 1;
+
+  select id into v_latest_named_id
+    from public.project_versions
+   where project_id = p_project_id and version_type = 'named'
+   order by created_at desc, id desc
+   limit 1;
+
+  if v_latest_named_id is not null then
+    v_duplicate := true;
+    if (select count(*) from public.project_version_files where version_id = v_latest_named_id) <> jsonb_array_length(p_files) then
+      v_duplicate := false;
+    else
+      for v_file in select * from jsonb_array_elements(p_files) loop
+        v_path := btrim(coalesce(v_file ->> 'path', ''));
+        v_content := coalesce(v_file ->> 'content', '');
+        if not exists (
+          select 1 from public.project_version_files
+           where version_id = v_latest_named_id
+             and path = v_path
+             and content_sha256 = encode(digest(v_content, 'sha256'), 'hex')
+        ) then
+          v_duplicate := false;
+          exit;
+        end if;
+      end loop;
+    end if;
+    if v_duplicate and exists (
+      select 1 from public.project_versions where id = v_latest_named_id and title = v_title
+    ) then
+      select created_at into v_created_at from public.project_versions where id = v_latest_named_id;
+      return jsonb_build_object(
+        'status', 'duplicate',
+        'version_id', v_latest_named_id,
+        'created_at', v_created_at,
+        'file_count', jsonb_array_length(p_files)
+      );
+    end if;
+  end if;
+
+  insert into public.project_versions (
+    project_id, version_type, title, description, created_by, parent_version_id, restored_from_version_id, scope, target_file_id
+  ) values (
+    p_project_id, 'named', v_title, coalesce(p_description, ''), p_created_by, v_latest_version_id, null, v_scope, p_target_file_id
+  ) returning id, created_at into v_version_id, v_created_at;
+
+  for v_file in select * from jsonb_array_elements(p_files) loop
+    v_path := btrim(coalesce(v_file ->> 'path', ''));
+    if not public.is_valid_file_path(v_path) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    if v_path = any(v_paths) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    v_paths := array_append(v_paths, v_path);
+    v_content := coalesce(v_file ->> 'content', '');
+    if octet_length(v_content) > 524288 then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    v_language := coalesce(nullif(v_file ->> 'language', ''), public.file_language_for_path(v_path));
+    begin
+      v_file_id := nullif(v_file ->> 'file_id', '')::uuid;
+    exception when invalid_text_representation then
+      return jsonb_build_object('status', 'invalid_input');
+    end;
+    if v_file_id is not null and not exists (select 1 from public.project_files where id = v_file_id and project_id = p_project_id) then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+    v_collaborative := coalesce((v_file ->> 'is_collaborative')::boolean, false);
+    begin
+      v_snapshot_id := nullif(v_file ->> 'collaborative_snapshot_id', '')::uuid;
+    exception when invalid_text_representation then
+      return jsonb_build_object('status', 'invalid_input');
+    end;
+    if v_snapshot_id is not null then
+      if v_file_id is null or not exists (
+        select 1 from public.collaborative_document_snapshots s where s.id = v_snapshot_id and s.file_id = v_file_id
+      ) then
+        return jsonb_build_object('status', 'invalid_input');
+      end if;
+    end if;
+    begin
+      insert into public.project_version_files (
+        version_id, file_id, path, language, content, content_sha256, byte_size, is_collaborative, collaborative_snapshot_id
+      ) values (
+        v_version_id, v_file_id, v_path, v_language, v_content,
+        encode(digest(v_content, 'sha256'), 'hex'), octet_length(v_content), v_collaborative, v_snapshot_id
+      );
+    exception when unique_violation then
+      return jsonb_build_object('status', 'invalid_input');
+    end;
+    v_count := v_count + 1;
+  end loop;
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'version_id', v_version_id,
+    'created_at', v_created_at,
+    'file_count', v_count
+  );
+end;
+$$;
+
+create or replace function public.update_project_named_version(
+  p_version_id uuid,
+  p_title text default null,
+  p_description text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  uid uuid := auth.uid();
+  v record;
+  v_title text;
+  v_role text;
+begin
+  if uid is null then
+    return jsonb_build_object('status', 'unauthenticated');
+  end if;
+  select id, project_id, version_type, title, description into v
+    from public.project_versions where id = p_version_id;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  if v.version_type <> 'named' then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  v_role := public.project_role(v.project_id, uid);
+  if v_role is null or v_role not in ('owner', 'admin', 'member') then
+    return jsonb_build_object('status', 'not_allowed');
+  end if;
+  v_title := v.title;
+  if p_title is not null then
+    v_title := btrim(p_title);
+    if char_length(v_title) < 1 or char_length(v_title) > 120 then
+      return jsonb_build_object('status', 'invalid_input');
+    end if;
+  end if;
+  update public.project_versions
+     set title = v_title,
+         description = coalesce(p_description, description)
+   where id = p_version_id;
+  return jsonb_build_object('status', 'ok', 'version_id', p_version_id);
+end;
+$$;
+
+revoke all on function public.create_project_named_version(uuid, uuid, text, text, text, uuid, jsonb) from public;
+revoke all on function public.create_project_named_version(uuid, uuid, text, text, text, uuid, jsonb) from anon;
+revoke all on function public.create_project_named_version(uuid, uuid, text, text, text, uuid, jsonb) from authenticated;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant execute on function public.create_project_named_version(uuid, uuid, text, text, text, uuid, jsonb) to service_role;
+  end if;
+end;
+$$;
+
+revoke all on function public.update_project_named_version(uuid, text, text) from public;
+revoke all on function public.update_project_named_version(uuid, text, text) from anon;
+grant execute on function public.update_project_named_version(uuid, text, text) to authenticated;
+
 notify pgrst, 'reload schema';

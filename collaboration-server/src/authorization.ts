@@ -110,6 +110,28 @@ export class AuthorizationService {
   }
 
   /**
+   * Verify project membership and return the user's role without requiring a
+   * file id. Used by trusted server-side workflows such as named versions.
+   */
+  async verifyProjectRole(jwt: VerifiedJwt, projectId: string, accessToken?: string): Promise<CollaborationRole> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(projectId)) {
+      throw new AuthAuthorizationError('Invalid project id');
+    }
+    const role = await this.options.getProjectRole(jwt.userId, projectId, accessToken);
+    if (!role || !isValidRole(role)) {
+      throw new AuthAuthorizationError('User is not a project member');
+    }
+    return role;
+  }
+
+  /**
+   * Verify that a file belongs to a project using the existing data source.
+   */
+  async verifyFileAccess(fileId: string, projectId: string, accessToken?: string): Promise<boolean> {
+    return this.options.verifyFile(fileId, projectId, accessToken);
+  }
+
+  /**
    * Determine whether a role is allowed to connect at all.
    *
    * For now, all project members can connect, but edit rights are separate.

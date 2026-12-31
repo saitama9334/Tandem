@@ -536,3 +536,48 @@ describe('supabase/schema.sql — Phase 10.2 automatic checkpoint RPC', () => {
     expect(schema).toContain('grant execute on function public.create_project_checkpoint(uuid, uuid, text, jsonb) to service_role');
   });
 });
+
+describe('supabase/schema.sql — Phase 10.3 named versions', () => {
+  it('adds scope and target file columns to project_versions', () => {
+    expect(schema).toContain('add column if not exists scope text not null default \'project\'');
+    expect(schema).toContain('add column if not exists target_file_id uuid references public.project_files (id) on delete set null');
+  });
+
+  it('creates the named version RPC', () => {
+    expect(schema).toContain('create or replace function public.create_project_named_version(');
+  });
+
+  it('requires a title for named versions', () => {
+    expect(schema).toContain("if char_length(v_title) < 1 or char_length(v_title) > 120 then");
+  });
+
+  it('supports project and file scope', () => {
+    expect(schema).toContain("if v_scope not in ('project', 'file') then");
+    expect(schema).toContain("scope, target_file_id");
+  });
+
+  it('prevents duplicate named versions with the same title and content', () => {
+    expect(schema).toContain("if v_duplicate and exists (");
+    expect(schema).toContain("'status', 'duplicate'");
+  });
+
+  it('creates the metadata update RPC', () => {
+    expect(schema).toContain('create or replace function public.update_project_named_version(');
+  });
+
+  it('keeps named versions immutable except metadata', () => {
+    expect(schema).toContain('revoke update, delete on table public.project_versions from authenticated');
+    expect(schema).toContain('revoke insert, update, delete on table public.project_version_files from authenticated');
+  });
+
+  it('restricts named version creation to service role', () => {
+    expect(schema).toContain('revoke all on function public.create_project_named_version(uuid, uuid, text, text, text, uuid, jsonb) from public');
+    expect(schema).toContain('revoke all on function public.create_project_named_version(uuid, uuid, text, text, text, uuid, jsonb) from anon');
+    expect(schema).toContain('revoke all on function public.create_project_named_version(uuid, uuid, text, text, text, uuid, jsonb) from authenticated');
+    expect(schema).toContain('grant execute on function public.create_project_named_version(uuid, uuid, text, text, text, uuid, jsonb) to service_role');
+  });
+
+  it('allows authenticated users to update named-version metadata', () => {
+    expect(schema).toContain('grant execute on function public.update_project_named_version(uuid, text, text) to authenticated');
+  });
+});

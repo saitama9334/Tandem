@@ -35,6 +35,9 @@ function makeSource(overrides: Partial<CheckpointDataSource> = {}): TestSource {
     async getLastCheckpoint() {
       return last;
     },
+    async createNamedVersion(input) {
+      return { status: 'created', versionId: 'named-1', createdAt: new Date().toISOString() };
+    },
     async createCheckpoint(input) {
       createCalls.push({
         projectId: input.projectId,

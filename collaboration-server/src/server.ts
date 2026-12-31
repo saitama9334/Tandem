@@ -22,7 +22,7 @@ import {
   type CollaborationRole,
 } from './authorization.js';
 import type net from 'node:net';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { URL } from 'node:url';
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -180,9 +180,117 @@ export async function startLocalServer(
   const evictionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let shuttingDown = false;
 
-  const server = injected?.httpServer ?? createHttpServer((_request, response) => {
-    response.writeHead(200, { 'Content-Type': 'text/plain' });
-    response.end('okay');
+  const handleHttpRequest = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
+      response.writeHead(200, { 'Content-Type': 'text/plain' });
+      response.end('okay');
+      return;
+    }
+
+    if (request.method !== 'POST' || url.pathname !== '/named-versions') {
+      response.writeHead(404, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ error: 'not_found' }));
+      return;
+    }
+
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+
+      const header = request.headers.authorization;
+      let token: string | null = null;
+      if (typeof header === 'string' && header.toLowerCase().startsWith('bearer ')) {
+        token = header.slice('bearer '.length);
+      }
+      if (!token) {
+        response.writeHead(401, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+
+      const jwt = await auth.verify(token);
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      const title = typeof body.title === 'string' ? body.title : '';
+      const description = typeof body.description === 'string' ? body.description : '';
+      const scope = body.scope === 'file' ? 'file' : 'project';
+      const fileId = typeof body.fileId === 'string' ? body.fileId : null;
+
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(projectId)) {
+        response.writeHead(400, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'invalid_project' }));
+        return;
+      }
+      if (!title.trim()) {
+        response.writeHead(400, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'title_required' }));
+        return;
+      }
+
+      const role = await authorization.verifyProjectRole(jwt, projectId, token);
+      if (!AuthorizationService.isEditableRole(role)) {
+        response.writeHead(403, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'forbidden' }));
+        return;
+      }
+
+      if (scope === 'file') {
+        if (!fileId || !(await authorization.verifyFileAccess(fileId, projectId, token))) {
+          response.writeHead(404, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify({ error: 'file_not_found' }));
+          return;
+        }
+      }
+
+      if (!checkpointEngine) {
+        response.writeHead(503, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'checkpoint_engine_unavailable' }));
+        return;
+      }
+
+      if (persistence) {
+        await persistence.flushAll();
+      }
+
+      const result = await checkpointEngine.createNamedVersion(
+        projectId,
+        jwt.userId,
+        title,
+        description,
+        scope,
+        fileId,
+      );
+
+      if (result.status === 'failed') {
+        response.writeHead(400, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: result.reason ?? 'named_version_failed' }));
+        return;
+      }
+
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({
+        status: result.status,
+        versionId: result.versionId,
+        createdAt: result.createdAt,
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'named_version_failed';
+      const status = message.toLowerCase().includes('unauthorized') || message.toLowerCase().includes('not a project member')
+        ? 401
+        : message.toLowerCase().includes('forbidden')
+          ? 403
+          : 500;
+      response.writeHead(status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ error: message }));
+    }
+  };
+
+  const server = injected?.httpServer ?? createHttpServer((request, response) => {
+    void handleHttpRequest(request, response);
   });
 
   const wss = injected?.wss ?? new WebSocketServer({ noServer: true });

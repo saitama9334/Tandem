@@ -34,6 +34,16 @@ export interface CreateCheckpointInput {
   contributors: string[];
 }
 
+export interface CreateNamedVersionInput {
+  projectId: string;
+  createdBy: string;
+  title: string;
+  description: string;
+  scope: 'project' | 'file';
+  targetFileId: string | null;
+  files: CheckpointFile[];
+}
+
 export interface CheckpointResult {
   status: 'created' | 'duplicate' | 'skipped' | 'failed';
   versionId?: string;
@@ -49,7 +59,13 @@ export interface CheckpointChange {
 export interface CheckpointDataSource {
   listProjectFiles(projectId: string): Promise<CheckpointFile[]>;
   getLastCheckpoint(projectId: string): Promise<CheckpointVersion | null>;
+  getLastNamedVersion?(projectId: string): Promise<CheckpointVersion | null>;
   createCheckpoint(input: CreateCheckpointInput): Promise<{
+    status: 'created' | 'duplicate';
+    versionId: string;
+    createdAt: string;
+  }>;
+  createNamedVersion(input: CreateNamedVersionInput): Promise<{
     status: 'created' | 'duplicate';
     versionId: string;
     createdAt: string;
@@ -160,6 +176,60 @@ export class CheckpointEngine {
       return Promise.resolve({ status: 'skipped', reason: 'no_contributor' });
     }
     return this.requestCheckpoint(projectId, initiator, 'session_complete', false);
+  }
+
+  async createNamedVersion(
+    projectId: string,
+    userId: string,
+    title: string,
+    description = '',
+    scope: 'project' | 'file' = 'project',
+    targetFileId: string | null = null,
+  ): Promise<CheckpointResult> {
+    const trimmedTitle = title.trim();
+    if (trimmedTitle.length < 1 || trimmedTitle.length > 120) {
+      return { status: 'failed', reason: 'invalid title' };
+    }
+    if (scope !== 'project' && scope !== 'file') {
+      return { status: 'failed', reason: 'invalid scope' };
+    }
+
+    const allFiles = await this.dataSource.listProjectFiles(projectId);
+    let files = allFiles;
+    let resolvedTargetFileId = targetFileId;
+    if (scope === 'file') {
+      const target = targetFileId
+        ? allFiles.find((file) => file.fileId === targetFileId)
+        : null;
+      if (!target) {
+        return { status: 'failed', reason: 'target file not found' };
+      }
+      files = [target];
+    } else {
+      resolvedTargetFileId = null;
+    }
+
+    try {
+      const result = await this.dataSource.createNamedVersion({
+        projectId,
+        createdBy: userId,
+        title: trimmedTitle,
+        description,
+        scope,
+        targetFileId: resolvedTargetFileId,
+        files,
+      });
+      return {
+        status: result.status === 'duplicate' ? 'duplicate' : 'created',
+        versionId: result.versionId,
+        createdAt: result.createdAt,
+      };
+    } catch (error) {
+      return {
+        status: 'failed',
+        reason: error instanceof Error ? error.message : 'named version failed',
+      };
+    }
   }
 
   requestCheckpoint(
@@ -407,6 +477,100 @@ export class SupabaseCheckpointDataSource implements CheckpointDataSource {
         path: file.path,
         contentSha256: file.content_sha256,
       })),
+    };
+  }
+
+  async getLastNamedVersion(projectId: string): Promise<CheckpointVersion | null> {
+    const versionUrl = `${this.baseUrl}/rest/v1/project_versions?project_id=eq.${encodeURIComponent(projectId)}&version_type=eq.named&order=created_at.desc&limit=1&select=id,created_at`;
+    const versionResponse = await this.fetchImpl(versionUrl, {
+      method: 'GET',
+      headers: {
+        apikey: this.serviceRoleKey,
+        Authorization: `Bearer ${this.serviceRoleKey}`,
+        Accept: 'application/json',
+      },
+    });
+    if (!versionResponse.ok) {
+      throw new Error(`named version lookup failed: ${versionResponse.status}`);
+    }
+    const versions = (await versionResponse.json()) as Array<{ id: string; created_at: string }>;
+    if (versions.length === 0) return null;
+    const version = versions[0];
+    const filesUrl = `${this.baseUrl}/rest/v1/project_version_files?version_id=eq.${encodeURIComponent(version.id)}&select=path,content_sha256`;
+    const filesResponse = await this.fetchImpl(filesUrl, {
+      method: 'GET',
+      headers: {
+        apikey: this.serviceRoleKey,
+        Authorization: `Bearer ${this.serviceRoleKey}`,
+        Accept: 'application/json',
+      },
+    });
+    if (!filesResponse.ok) {
+      throw new Error(`named version file lookup failed: ${filesResponse.status}`);
+    }
+    const files = (await filesResponse.json()) as Array<{ path: string; content_sha256: string }>;
+    return {
+      versionId: version.id,
+      createdAt: version.created_at,
+      files: files.map((file) => ({ path: file.path, contentSha256: file.content_sha256 })),
+    };
+  }
+
+  async createNamedVersion(input: CreateNamedVersionInput): Promise<{
+    status: 'created' | 'duplicate';
+    versionId: string;
+    createdAt: string;
+  }> {
+    const files = input.files.map((file) => ({
+      file_id: file.fileId,
+      path: file.path,
+      language: file.language,
+      content: file.content,
+      is_collaborative: file.collaborative,
+      collaborative_snapshot_id: file.collaborativeSnapshotId,
+    }));
+
+    const url = `${this.baseUrl}/rest/v1/rpc/create_project_named_version`;
+    const response = await this.fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        apikey: this.serviceRoleKey,
+        Authorization: `Bearer ${this.serviceRoleKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        p_project_id: input.projectId,
+        p_created_by: input.createdBy,
+        p_title: input.title,
+        p_description: input.description,
+        p_scope: input.scope,
+        p_target_file_id: input.targetFileId,
+        p_files: files,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`named version RPC failed: ${response.status}`);
+    }
+    const result = (await response.json()) as {
+      status?: string;
+      version_id?: string;
+      created_at?: string;
+    };
+    if (result.status === 'duplicate') {
+      return {
+        status: 'duplicate',
+        versionId: String(result.version_id),
+        createdAt: String(result.created_at),
+      };
+    }
+    if (result.status !== 'ok' || !result.version_id) {
+      throw new Error(`named version RPC returned ${String(result.status)}`);
+    }
+    return {
+      status: 'created',
+      versionId: String(result.version_id),
+      createdAt: String(result.created_at),
     };
   }
 

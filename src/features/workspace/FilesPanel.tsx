@@ -24,6 +24,7 @@ import {
   type BadgeTone,
 } from '@/components/ui';
 import { cn } from '@/lib/cn';
+import { supabase } from '@/lib/supabase';
 import { formatDate } from '@/lib/format';
 import {
   MAX_EDITABLE_CHARS,
@@ -111,6 +112,14 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
   const [actionBusy, setActionBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
+  const [versionDialog, setVersionDialog] = useState(false);
+  const [versionTitle, setVersionTitle] = useState('');
+  const [versionDescription, setVersionDescription] = useState('');
+  const [versionScope, setVersionScope] = useState<'project' | 'file'>('project');
+  const [versionBusy, setVersionBusy] = useState(false);
+  const [versionError, setVersionError] = useState<string | null>(null);
+  const [versionSuccess, setVersionSuccess] = useState<string | null>(null);
+
   useEffect(() => {
     if (entryDialog) {
       setEntryFieldError(null);
@@ -132,6 +141,12 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
     seedContent: activeFile?.content ?? '',
   });
   const collabActive = collaboration.binding !== null;
+
+  useEffect(() => {
+    if (collabActive && activeBuffer) {
+      api.markCollaborative(activeBuffer.fileId);
+    }
+  }, [collabActive, activeBuffer?.fileId, api]);
   const collabPending =
     collaboration.status === 'connecting' ||
     collaboration.status === 'unauthorized' ||
@@ -346,6 +361,67 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
     const outcome = await api.syncFromServer();
     setSyncing(false);
     if (!outcome.ok) setActionError(outcome.message);
+  }
+
+  async function handleCreateVersion() {
+    if (!canEdit || versionBusy) return;
+    const trimmedTitle = versionTitle.trim();
+    if (!trimmedTitle) {
+      setVersionError('A version title is required.');
+      return;
+    }
+    const collaborationUrl = import.meta.env.VITE_COLLABORATION_URL?.trim();
+    if (!collaborationUrl) {
+      setVersionError('The collaboration server is not configured.');
+      return;
+    }
+    const httpUrl = collaborationUrl.replace(/^wss?:\/\//i, 'http://').replace(/\/+$/, '');
+    if (!supabase) {
+      setVersionError('Supabase is not configured.');
+      return;
+    }
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) {
+      setVersionError('Your session has ended. Sign in again.');
+      return;
+    }
+    if (versionScope === 'file' && !activeBuffer) {
+      setVersionError('Open a file before creating a file version.');
+      return;
+    }
+    setVersionBusy(true);
+    setVersionError(null);
+    setVersionSuccess(null);
+    try {
+      const response = await fetch(`${httpUrl}/named-versions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          projectId: project.id,
+          title: trimmedTitle,
+          description: versionDescription.trim(),
+          scope: versionScope,
+          fileId: versionScope === 'file' ? activeBuffer?.fileId : null,
+        }),
+      });
+      const data = (await response.json()) as { status?: string; versionId?: string; error?: string };
+      if (!response.ok || data.status !== 'created' && data.status !== 'duplicate') {
+        setVersionError(data.error ?? 'The version could not be created. Try again.');
+        return;
+      }
+      setVersionSuccess(data.status === 'duplicate' ? 'That version already exists.' : 'Version created.');
+      setVersionDialog(false);
+      setVersionTitle('');
+      setVersionDescription('');
+    } catch {
+      setVersionError('Could not reach the collaboration server. Try again.');
+    } finally {
+      setVersionBusy(false);
+    }
   }
 
   function handleManualSave() {
@@ -693,6 +769,22 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
           >
             Reload project files
           </Button>
+          {canEdit && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setVersionError(null);
+                setVersionSuccess(null);
+                setVersionDialog(true);
+              }}
+            >
+              Create version
+            </Button>
+          )}
+          {versionSuccess && (
+            <p className="ws__side-note">{versionSuccess}</p>
+          )}
         </div>
 
         <div className="ws__side-block">
@@ -863,6 +955,54 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
             </Alert>
           )}
           <p>This file has unsaved changes. Save them before you close the tab, or discard them.</p>
+        </div>
+      </Modal>
+
+      <Modal
+        open={versionDialog}
+        onClose={() => (versionBusy ? undefined : setVersionDialog(false))}
+        title="Create version"
+        description="Save the current project state as a named milestone."
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setVersionDialog(false)} disabled={versionBusy}>
+              Cancel
+            </Button>
+            <Button loading={versionBusy} onClick={() => void handleCreateVersion()}>
+              Create
+            </Button>
+          </>
+        }
+      >
+        <div className="prj-form">
+          {versionError && (
+            <Alert tone="danger" title="Could not create version">
+              {versionError}
+            </Alert>
+          )}
+          <Input
+            label="Title"
+            value={versionTitle}
+            autoFocus
+            maxLength={120}
+            onChange={(event) => setVersionTitle(event.target.value)}
+          />
+          <Input
+            label="Description"
+            value={versionDescription}
+            onChange={(event) => setVersionDescription(event.target.value)}
+          />
+          <label className="prj-form__field">
+            <span>Scope</span>
+            <select
+              value={versionScope}
+              onChange={(event) => setVersionScope(event.target.value as 'project' | 'file')}
+            >
+              <option value="project">Entire project</option>
+              <option value="file">Current file</option>
+            </select>
+          </label>
         </div>
       </Modal>
 
