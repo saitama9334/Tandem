@@ -36,6 +36,8 @@ import {
   validateEntryPath,
 } from '@/lib/files';
 import { CodeEditor } from './files/CodeEditor';
+import { CollaboratorsInFile } from './collaboration/CollaboratorsInFile';
+import { useEditorCollaboration } from './collaboration/useEditorCollaboration';
 import { FileTree, type TreeTarget } from './files/FileTree';
 import { hasUnsavedChanges, statusLabel, type FileBuffer } from './files/buffers';
 import { useWorkspaceFiles } from './files/useWorkspaceFiles';
@@ -121,7 +123,16 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
   const activeFile = activeBuffer ? api.files.find((file) => file.id === activeBuffer.fileId) ?? null : null;
   const activeHasUnsaved = activeBuffer ? hasUnsavedChanges(activeBuffer) : false;
   const tooLarge = activeBuffer ? activeBuffer.content.length > MAX_EDITABLE_CHARS : false;
-  const readOnlyEditor = !canEdit || tooLarge;
+  const collaboration = useEditorCollaboration({
+    projectId: project.id,
+    fileId: activeBuffer && activeFile ? activeBuffer.fileId : null,
+    canEdit,
+    user,
+    members: project.members,
+    seedContent: activeFile?.content ?? '',
+  });
+  const collabPending = collaboration.status === 'connecting' || collaboration.status === 'unauthorized';
+  const readOnlyEditor = !canEdit || tooLarge || collabPending;
 
   const deleteInfo = useMemo(() => {
     if (!deleteTarget) return null;
@@ -412,6 +423,10 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
                     {activeBuffer.path}
                   </span>
                   <span className="fx__toolbar-tags">
+                    <CollaboratorsInFile
+                      collaborators={collaboration.collaborators}
+                      status={collaboration.status}
+                    />
                     <Badge tone="outline">{activeBuffer.language}</Badge>
                     <Badge tone={STATUS_TONES[activeBuffer.status]}>{statusLabel(activeBuffer)}</Badge>
                     {canEdit && (
@@ -453,6 +468,14 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
                     <Alert tone="warn" title="Large file">
                       This file is larger than {MAX_EDITABLE_CHARS.toLocaleString()} characters. It opens read-only in this
                       editor so typing stays fast.
+                    </Alert>
+                  </div>
+                )}
+
+                {collaboration.status === 'unauthorized' && (
+                  <div className="fx__banner">
+                    <Alert tone="warn" title="Live collaboration access ended">
+                      Your access to live collaboration for this file has ended. Reopen the file after access is restored.
                     </Alert>
                   </div>
                 )}
@@ -506,7 +529,11 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
                       language={activeBuffer.language}
                       readOnly={readOnlyEditor}
                       label={`Editor for ${activeBuffer.path}`}
-                      onChange={(value) => api.setContent(activeBuffer.fileId, value)}
+                      collaboration={collaboration.binding}
+                      onChange={(value) => {
+                        if (canEdit) api.setContent(activeBuffer.fileId, value);
+                        else api.setReadOnlyContent(activeBuffer.fileId, value);
+                      }}
                       onSave={handleManualSave}
                     />
                   </div>

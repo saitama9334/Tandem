@@ -466,8 +466,17 @@ function setupReadOnlyWSConnection(registry: ConnectionRegistry, conn: WS, reque
   send(conn, encoding.toUint8Array(encoder));
 }
 
+const MAX_READ_ONLY_MESSAGE_BYTES = 64 * 1024;
+const MAX_AWARENESS_UPDATE_BYTES = 32 * 1024;
+
 function handleReadOnlyWSMessage(doc: ReturnType<typeof getYDoc>, conn: WS, data: unknown): void {
-  const decoder = decoding.createDecoder(new Uint8Array(data as ArrayBuffer));
+  const bytes = new Uint8Array(data as ArrayBuffer);
+  // Drop oversized frames before decoding. A viewer never needs large frames
+  // for sync or awareness.
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_READ_ONLY_MESSAGE_BYTES) {
+    return;
+  }
+  const decoder = decoding.createDecoder(bytes);
   try {
     const messageType = decoding.readVarUint(decoder);
 
@@ -488,11 +497,12 @@ function handleReadOnlyWSMessage(doc: ReturnType<typeof getYDoc>, conn: WS, data
     }
 
     if (messageType === messageAwareness) {
-      awarenessProtocol.applyAwarenessUpdate(
-        doc.awareness,
-        decoding.readVarUint8Array(decoder),
-        conn,
-      );
+      const update = decoding.readVarUint8Array(decoder);
+      if (update.byteLength === 0 || update.byteLength > MAX_AWARENESS_UPDATE_BYTES) {
+        return;
+      }
+      // Malformed awareness JSON throws and is caught by the outer handler.
+      awarenessProtocol.applyAwarenessUpdate(doc.awareness, update, conn);
       return;
     }
   } catch {

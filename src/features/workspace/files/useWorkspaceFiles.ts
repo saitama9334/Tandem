@@ -168,6 +168,20 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
     [setBuffer],
   );
 
+  /**
+   * Keep a read-only buffer in step with the shared editor text. Viewers never
+   * save, so this updates the snapshot without marking the tab dirty.
+   */
+  const setReadOnlyContent = useCallback(
+    (fileId: string, content: string) => {
+      setBuffer(fileId, (buffer) => {
+        if (buffer.content === content) return buffer;
+        return { ...buffer, content, savedContent: content, status: 'saved', error: null };
+      });
+    },
+    [setBuffer],
+  );
+
   const doSave = useCallback(
     async (fileId: string, options: { overwrite?: boolean } = {}): Promise<boolean> => {
       const buffer = buffersRef.current[fileId];
@@ -628,6 +642,7 @@ export function useWorkspaceFiles({ projectId, initialFiles, initialFolders, can
     closeTab,
     selectTab: setActiveId,
     setContent,
+    setReadOnlyContent,
     saveFile,
     reloadFromServer,
     overwriteWithMine,
