@@ -15,7 +15,7 @@ import { configurePersistence } from './persistence.js';
  * - SUPABASE_JWT_ISSUER: optional issuer override. Defaults to
  *   `${SUPABASE_URL}/auth/v1`.
  * - PORT: listen port. Defaults to 1234.
- * - HOST: listen host. Defaults to "localhost".
+ * - HOST: listen host. Defaults to "127.0.0.1".
  * - COLLABORATION_REVALIDATION_INTERVAL_MS: periodic session revalidation
  *   interval in milliseconds. Defaults to 15000.
  * - COLLABORATION_SHUTDOWN_TIMEOUT_MS: maximum graceful flush time in
@@ -52,7 +52,7 @@ export function loadConfigFromEnv(
   const jwtAudience = firstNonEmpty(env.SUPABASE_JWT_AUDIENCE) ?? 'authenticated';
   const jwtIssuer = firstNonEmpty(env.SUPABASE_JWT_ISSUER);
   const port = parseInteger(env.PORT, 1234, 0, 65535, 'PORT');
-  const host = firstNonEmpty(env.HOST) ?? 'localhost';
+  const host = firstNonEmpty(env.HOST) ?? '127.0.0.1';
   const revalidationIntervalMs = parseInteger(
     env.COLLABORATION_REVALIDATION_INTERVAL_MS,
     15000,
