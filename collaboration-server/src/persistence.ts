@@ -285,6 +285,28 @@ export class DocumentPersistence {
   }
 
   /**
+   * Invalidate a single collaborative document room after a restore. Pending
+   * (pre-restore) updates are discarded and connected clients are notified so
+   * they must reconnect and re-bootstrap from the restored database state.
+   */
+  invalidateRoom(projectId: string, fileId: string): void {
+    const room = roomName(projectId, fileId);
+    const state = this.rooms.get(room);
+    if (!state) return;
+    this.terminateRoom(state, 'deleted', 'document invalidated by restore');
+    this.rooms.delete(room);
+  }
+
+  /** Invalidate every collaborative document room for a project. */
+  invalidateProject(projectId: string): void {
+    for (const state of Array.from(this.rooms.values())) {
+      if (state.projectId === projectId) {
+        this.invalidateRoom(state.projectId, state.fileId);
+      }
+    }
+  }
+
+  /**
    * Return the current authoritative text for a collaborative document when its
    * room is loaded. Used by the checkpoint engine to avoid stale legacy content.
    */

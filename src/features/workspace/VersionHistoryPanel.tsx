@@ -4,6 +4,8 @@ import type { Project } from '@/types/models';
 import { Badge, Button, EmptyState, ErrorState, Input, Modal, Skeleton, Textarea } from '@/components/ui';
 import { useVersionHistory } from './useVersionHistory';
 import { versionService } from '@/services';
+import { invalidateCollaborativeDocuments } from './collaboration/config';
+import { supabase } from '@/lib/supabase';
 import { VersionDiffView } from './VersionDiffView';
 import { formatDate, formatRelativeDate } from '@/lib/format';
 import { groupVersionsByDate } from './versionHistory';
@@ -51,8 +53,18 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
       setProjectRestoreError(result.error.message);
       return;
     }
+    let invalidationNote = '';
+    if (history.detail?.projectId) {
+      const inv = await invalidateCollaborativeDocuments(history.detail.projectId, null, async () => {
+        const { data } = await (supabase as any).auth.getSession();
+        return data?.session?.access_token ?? null;
+      });
+      if (inv.attempted && !inv.ok) {
+        invalidationNote = ' Live document invalidation could not be confirmed; collaborators should reopen files.';
+      }
+    }
     setProjectRestoreSuccess(
-      `Project restored. ${result.data.restored} files updated, ${result.data.added} added, ${result.data.deleted} removed.`,
+      `Project restored. ${result.data.restored} files updated, ${result.data.added} added, ${result.data.deleted} removed.${invalidationNote}`,
     );
     setProjectRestoreOpen(false);
   }

@@ -4,6 +4,8 @@ import type { ProjectVersionSummary } from '@/types/models';
 import { Badge, Button, EmptyState, ErrorState, Modal, Select, Skeleton } from '@/components/ui';
 import { useVersionDiff } from './useVersionDiff';
 import { versionService } from '@/services';
+import { invalidateCollaborativeDocuments } from './collaboration/config';
+import { supabase } from '@/lib/supabase';
 import { formatDate } from '@/lib/format';
 import './versionHistory.css';
 
@@ -58,7 +60,18 @@ export function VersionDiffView({ versions, canEdit, onBack }: VersionDiffViewPr
       setRestoreError(result.error.message);
       return;
     }
-    setRestoreSuccess(`File restored. New revision ${result.data.revision}.`);
+    const projectId = versions[0]?.projectId;
+    let invalidationNote = '';
+    if (projectId) {
+      const inv = await invalidateCollaborativeDocuments(projectId, null, async () => {
+        const { data } = await (supabase as any).auth.getSession();
+        return data?.session?.access_token ?? null;
+      });
+      if (inv.attempted && !inv.ok) {
+        invalidationNote = ' Live document invalidation could not be confirmed; collaborators should reopen the file.';
+      }
+    }
+    setRestoreSuccess(`File restored. New revision ${result.data.revision}.${invalidationNote}`);
     setRestoreOpen(false);
   }
 

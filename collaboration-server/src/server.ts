@@ -188,6 +188,11 @@ export async function startLocalServer(
       return;
     }
 
+    if (request.method === 'POST' && url.pathname === '/invalidate-document') {
+      await handleInvalidateDocument(request, response);
+      return;
+    }
+
     if (request.method !== 'POST' || url.pathname !== '/named-versions') {
       response.writeHead(404, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ error: 'not_found' }));
@@ -279,6 +284,99 @@ export async function startLocalServer(
       }));
     } catch (error) {
       const message = error instanceof Error ? error.message : 'named_version_failed';
+      const status = message.toLowerCase().includes('unauthorized') || message.toLowerCase().includes('not a project member')
+        ? 401
+        : message.toLowerCase().includes('forbidden')
+          ? 403
+          : 500;
+      response.writeHead(status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ error: message }));
+    }
+  };
+
+  const handleInvalidateDocument = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+
+      const header = request.headers.authorization;
+      let token: string | null = null;
+      if (typeof header === 'string' && header.toLowerCase().startsWith('bearer ')) {
+        token = header.slice('bearer '.length);
+      }
+      if (!token) {
+        response.writeHead(401, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+
+      const jwt = await auth.verify(token);
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      const fileId = typeof body.fileId === 'string' ? body.fileId : null;
+
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(projectId)) {
+        response.writeHead(400, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'invalid_project' }));
+        return;
+      }
+
+      const role = await authorization.verifyProjectRole(jwt, projectId, token);
+      if (!AuthorizationService.isEditableRole(role)) {
+        response.writeHead(403, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'forbidden' }));
+        return;
+      }
+
+      if (fileId) {
+        if (!(await authorization.verifyFileAccess(fileId, projectId, token))) {
+          response.writeHead(404, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify({ error: 'file_not_found' }));
+          return;
+        }
+      }
+
+      const roomsToInvalidate: string[] = [];
+      if (fileId) {
+        roomsToInvalidate.push(roomName(projectId, fileId));
+      } else {
+        for (const session of sessions.values()) {
+          if (session.identity.projectId === projectId) {
+            roomsToInvalidate.push(roomName(session.identity.projectId, session.identity.fileId));
+          }
+        }
+        for (const room of docs.keys()) {
+          const parsed = parseRoomName(room);
+          if (parsed && parsed.projectId === projectId) roomsToInvalidate.push(room);
+        }
+      }
+
+      const uniqueRooms = Array.from(new Set(roomsToInvalidate));
+
+      if (persistence) {
+        if (fileId) {
+          persistence.invalidateRoom(projectId, fileId);
+        } else {
+          persistence.invalidateProject(projectId);
+        }
+      }
+
+      for (const room of uniqueRooms) {
+        closeRoomConnections(room, CLOSE_CODE_CONFLICT, CLOSE_REASON_CONFLICT);
+        docs.delete(room);
+        const doc = docs.get(room);
+        if (doc) {
+          try { doc.destroy(); } catch { /* already destroyed */ }
+        }
+      }
+
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ status: 'ok', invalidated: uniqueRooms.length }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'invalidation_failed';
       const status = message.toLowerCase().includes('unauthorized') || message.toLowerCase().includes('not a project member')
         ? 401
         : message.toLowerCase().includes('forbidden')

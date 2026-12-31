@@ -3844,15 +3844,20 @@ begin
   v_language := coalesce(v_vf.language, 'Plain text');
   v_collab := coalesce(v_vf.is_collaborative, false);
 
+  perform pg_advisory_xact_lock(hashtext('restore:' || v_project_id::text));
+
   select id, revision into v_current
     from public.project_files
-   where project_id = v_project_id and path = v_path;
+   where project_id = v_project_id and path = v_path
+     for update;
 
   if found then
     if p_expected_revision is not null and v_current.revision <> p_expected_revision then
       return jsonb_build_object('status', 'conflict', 'current_revision', v_current.revision);
     end if;
   end if;
+
+  perform public.ensure_parent_folders(v_project_id, v_path);
 
   insert into public.project_versions (project_id, version_type, title, description, created_by, scope, target_file_id, parent_version_id, restored_from_version_id, created_at)
   values (v_project_id, 'checkpoint', null, 'Safety checkpoint before file restore', uid, 'project', null, null, null, now())
@@ -3936,6 +3941,10 @@ begin
     return jsonb_build_object('status', 'not_allowed');
   end if;
 
+  perform pg_advisory_xact_lock(hashtext('restore:' || v_project_id::text));
+
+  select id from public.project_files where project_id = v_project_id for update;
+
   select max(updated_at) into v_max_updated from public.project_files where project_id = v_project_id;
   if p_expected_updated_at is not null and v_max_updated is distinct from p_expected_updated_at then
     return jsonb_build_object('status', 'conflict');
@@ -3956,6 +3965,7 @@ begin
   for v_vf in
     select path, language, content, is_collaborative from public.project_version_files where version_id = p_version_id
   loop
+    perform public.ensure_parent_folders(v_project_id, v_vf.path);
     select id into v_existing from public.project_files where project_id = v_project_id and path = v_vf.path;
     if found then
       update public.project_files
