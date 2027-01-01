@@ -17,3 +17,7 @@ export * from './changes.js';
 export * from './workflow.js';
 export * from './remoteCredentials.js';
 export * from './push.js';
+export * from './githubTypes.js';
+export * from './githubAccountStore.js';
+export * from './githubApi.js';
+export * from './githubService.js';

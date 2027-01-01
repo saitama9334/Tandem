@@ -52,6 +52,7 @@ import {
   type CollaborationRole,
 } from './authorization.js';
 import type net from 'node:net';
+import type { GitHubIntegrationService } from './git/githubService.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { URL } from 'node:url';
 import type { Socket } from 'node:net';
@@ -164,6 +165,8 @@ export interface LocalServerOptions {
   gitWorkflow?: GitWorkflowService | null;
   /** Optional Git push service for remote push endpoints. */
   gitPush?: GitPushService | null;
+  /** Optional GitHub integration service. */
+  github?: GitHubIntegrationService | null;
 }
 
 export interface StartedLocalServer {
@@ -210,6 +213,7 @@ export async function startLocalServer(
   const gitBranches = options.gitBranches ?? null;
   const gitWorkflow = options.gitWorkflow ?? null;
   const gitPush = options.gitPush ?? null;
+  const github = options.github ?? null;
 
   // Fail closed: never run collaboration without authentication and
   // authorization configured.
@@ -246,6 +250,11 @@ export async function startLocalServer(
         gitWorkflow,
         gitPush,
       );
+      return;
+    }
+
+    if (url.pathname.startsWith('/github/')) {
+      await handleGitHubRequest(request, response, url, auth, authorization, github, repoConnections);
       return;
     }
 
@@ -1150,88 +1159,292 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
   return parsed as Record<string, unknown>;
 }
 
-function mapGitError(error: unknown): { status: number; body: Record<string, unknown> } {
+// GitHub OAuth and provider errors need a wired GitHub provider module.
+// This phase adds the endpoint scaffolding and provider interface only.
+// The handler currently fails closed until that provider is wired.
+function mapGitHubError(error: unknown): { status: number; body: Record<string, unknown> } {
   if (error instanceof AuthVerificationError) {
     return { status: 401, body: { error: 'unauthorized' } };
   }
   if (error instanceof AuthAuthorizationError) {
     return { status: 403, body: { error: 'forbidden' } };
   }
-  if (error instanceof BranchSwitchConflictError) {
-    return {
-      status: 409,
-      body: {
-        error: error.message,
-        code: error.code,
-        conflicts: error.conflicts.map((conflict) => conflict.path),
-        conflictDetails: error.conflicts,
-      },
-    };
-  }
-  if (error instanceof PushRejectedError) {
-    return {
-      status: error.code === 'non_fast_forward' ? 409 : 422,
-      body: { error: error.message, code: error.code },
-    };
-  }
-  if (error instanceof PushAuthenticationRequiredError) {
-    return { status: 401, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof PushAuthenticationError) {
-    return { status: 403, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof PushNetworkError) {
-    return { status: 502, body: { error: error.message, code: error.code } };
-  }
-  if (
-    error instanceof BranchRefConflictError ||
-    error instanceof NoStagedChangesError ||
-    error instanceof RepositoryExistsError ||
-    error instanceof BranchExistsError ||
-    error instanceof BranchProtectedError ||
-    error instanceof RepositoryEmptyError ||
-    error instanceof WorkspaceSyncError
-  ) {
-    return { status: 409, body: { error: error.message, code: error.code } };
-  }
-  if (
-    error instanceof CommitFailedError ||
-    error instanceof StagingError ||
-    error instanceof PushError
-  ) {
-    return { status: 422, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof RepositoryConflictError) {
-    return {
-      status: 409,
-      body: { error: error.message, code: error.code, conflicts: error.conflicts },
-    };
-  }
-  if (error instanceof BranchNotFoundError) {
-    return { status: 404, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof BranchOperationError) {
-    return { status: 422, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof GitAuthorizationError) {
-    return { status: 403, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof RepositoryNotFoundError) {
-    return { status: 404, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof InvalidRepositoryError) {
-    return { status: 422, body: { error: error.message, code: error.code } };
-  }
-  if (error instanceof RepositoryImportError) {
-    return { status: 422, body: { error: error.message, code: error.code } };
-  }
   if (error instanceof GitInputError) {
     return { status: 400, body: { error: error.message, code: error.code } };
   }
-  if (error instanceof GitError) {
-    return { status: 400, body: { error: error.message, code: error.code } };
+  return { status: 500, body: { error: 'github_request_failed' } };
+}
+
+async function handleGitHubRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  auth: Auth,
+  authorization: AuthorizationService,
+  github: GitHubIntegrationService | null,
+  repoConnections: RepositoryConnectionService | null,
+): Promise<void> {
+  const sendJson = (status: number, body: unknown): void => {
+    response.writeHead(status, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(body));
+  };
+
+  const mapError = (error: unknown): { status: number; body: Record<string, unknown> } => {
+    if (error instanceof AuthVerificationError) return { status: 401, body: { error: 'unauthorized' } };
+    if (error instanceof AuthAuthorizationError) return { status: 403, body: { error: 'forbidden' } };
+    if (error instanceof GitInputError) return { status: 400, body: { error: error.message, code: error.code } };
+    if (error instanceof GitAuthorizationError) return { status: 403, body: { error: error.message } };
+    if (error && typeof error === 'object' && 'status' in error) {
+      const status = Number((error as { status: unknown }).status);
+      const message = error instanceof Error ? error.message : 'github_request_failed';
+      if (status === 401) return { status: 401, body: { error: 'github_auth_invalid' } };
+      if (status === 404) return { status: 404, body: { error: 'github_not_found' } };
+      if (status === 429) return { status: 429, body: { error: 'github_rate_limited' } };
+      return { status: 502, body: { error: message } };
+    }
+    return { status: 500, body: { error: 'github_request_failed' } };
+  };
+
+  if (!github) {
+    sendJson(503, { error: 'github_unavailable' });
+    return;
   }
-  return { status: 500, body: { error: 'git_request_failed' } };
+
+  try {
+    // Account status
+    if (request.method === 'GET' && url.pathname === '/github/account/status') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const status = await github.getAccountStatus(jwt.userId);
+      sendJson(200, status);
+      return;
+    }
+
+    // OAuth start
+    if (request.method === 'POST' && url.pathname === '/github/oauth/start') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const body = await readJsonBody(request);
+      const result = github.startOAuth(jwt.userId);
+      sendJson(200, result);
+      return;
+    }
+
+    // OAuth callback
+    if (request.method === 'POST' && url.pathname === '/github/oauth/callback') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const body = await readJsonBody(request);
+      const code = typeof body.code === 'string' ? body.code : '';
+      const state = typeof body.state === 'string' ? body.state : '';
+      const status = await github.completeOAuth(jwt.userId, code, state);
+      sendJson(200, status);
+      return;
+    }
+
+    // Disconnect
+    if (request.method === 'POST' && url.pathname === '/github/disconnect') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      await github.disconnect(jwt.userId);
+      sendJson(200, { disconnected: true });
+      return;
+    }
+
+    // List repositories
+    if (request.method === 'GET' && url.pathname === '/github/repositories') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const repos = await github.listRepositories(jwt.userId);
+      sendJson(200, { repositories: repos });
+      return;
+    }
+
+    // Branches for a repo
+    if (request.method === 'GET' && url.pathname === '/github/branches') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const owner = url.searchParams.get('owner') ?? '';
+      const repo = url.searchParams.get('repo') ?? '';
+      const branches = await github.listBranches(jwt.userId, owner, repo);
+      sendJson(200, { branches });
+      return;
+    }
+
+    // Sync status
+    if (request.method === 'GET' && url.pathname === '/github/sync-status') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const projectId = url.searchParams.get('projectId') ?? '';
+      const owner = url.searchParams.get('owner') ?? '';
+      const repo = url.searchParams.get('repo') ?? '';
+      const branch = url.searchParams.get('branch') ?? '';
+      try {
+        await authorization.verifyProjectRole(jwt, projectId, token);
+      } catch {
+        throw new GitAuthorizationError('Not a project member');
+      }
+      // local sha from connection/store not available here; read from query if provided
+      const localSha = url.searchParams.get('localSha');
+      const status = await github.getSyncStatus(jwt.userId, owner, repo, branch, localSha);
+      sendJson(200, status);
+      return;
+    }
+
+    // Pull requests list
+    if (request.method === 'GET' && url.pathname === '/github/pull-requests') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const owner = url.searchParams.get('owner') ?? '';
+      const repo = url.searchParams.get('repo') ?? '';
+      const state = (url.searchParams.get('state') as 'open' | 'closed' | 'all') ?? 'open';
+      const prs = await github.listPullRequests(jwt.userId, owner, repo, state);
+      sendJson(200, { pullRequests: prs });
+      return;
+    }
+
+    // Pull request detail
+    const prDetailMatch = /^\/github\/pull-requests\/(\d+)$/.exec(url.pathname);
+    if (request.method === 'GET' && prDetailMatch) {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const owner = url.searchParams.get('owner') ?? '';
+      const repo = url.searchParams.get('repo') ?? '';
+      const number = Number(prDetailMatch[1]);
+      const detail = await github.getPullRequest(jwt.userId, owner, repo, number);
+      const files = await github.listPullRequestFiles(jwt.userId, owner, repo, number);
+      sendJson(200, { pullRequest: detail, files });
+      return;
+    }
+
+    // Create pull request
+    if (request.method === 'POST' && url.pathname === '/github/pull-requests') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const body = await readJsonBody(request);
+      const owner = typeof body.owner === 'string' ? body.owner : '';
+      const repo = typeof body.repo === 'string' ? body.repo : '';
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      if (projectId) {
+        try {
+          await authorization.verifyProjectRole(jwt, projectId, token);
+        } catch {
+          throw new GitAuthorizationError('Not a project member');
+        }
+      }
+      const pr = await github.createPullRequest(jwt.userId, owner, repo, {
+        title: typeof body.title === 'string' ? body.title : '',
+        body: typeof body.body === 'string' ? body.body : undefined,
+        head: typeof body.head === 'string' ? body.head : '',
+        base: typeof body.base === 'string' ? body.base : '',
+      });
+      sendJson(200, { pullRequest: pr });
+      return;
+    }
+
+    // Reviews list
+    const reviewsMatch = /^\/github\/pull-requests\/(\d+)\/reviews$/.exec(url.pathname);
+    if (request.method === 'GET' && reviewsMatch) {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const owner = url.searchParams.get('owner') ?? '';
+      const repo = url.searchParams.get('repo') ?? '';
+      const number = Number(reviewsMatch[1]);
+      const reviews = await github.listReviews(jwt.userId, owner, repo, number);
+      sendJson(200, { reviews });
+      return;
+    }
+    if (request.method === 'POST' && reviewsMatch) {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const owner = url.searchParams.get('owner') ?? '';
+      const repo = url.searchParams.get('repo') ?? '';
+      const number = Number(reviewsMatch[1]);
+      const body = await readJsonBody(request);
+      const event = (typeof body.event === 'string' ? body.event : 'COMMENT') as 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+      const review = await github.submitReview(jwt.userId, owner, repo, number, {
+        body: typeof body.body === 'string' ? body.body : undefined,
+        event,
+      });
+      sendJson(200, { review });
+      return;
+    }
+
+    // Comments list/add
+    const commentsMatch = /^\/github\/pull-requests\/(\d+)\/comments$/.exec(url.pathname);
+    if (request.method === 'GET' && commentsMatch) {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const owner = url.searchParams.get('owner') ?? '';
+      const repo = url.searchParams.get('repo') ?? '';
+      const number = Number(commentsMatch[1]);
+      const comments = await github.listComments(jwt.userId, owner, repo, number);
+      sendJson(200, { comments });
+      return;
+    }
+    if (request.method === 'POST' && commentsMatch) {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const owner = url.searchParams.get('owner') ?? '';
+      const repo = url.searchParams.get('repo') ?? '';
+      const number = Number(commentsMatch[1]);
+      const body = await readJsonBody(request);
+      const comment = await github.addComment(
+        jwt.userId,
+        owner,
+        repo,
+        number,
+        typeof body.body === 'string' ? body.body : '',
+      );
+      sendJson(200, { comment });
+      return;
+    }
+
+    // Connect repository to project (import)
+    if (request.method === 'POST' && url.pathname === '/github/connect-repository') {
+      const token = extractAuthToken(request);
+      const jwt = await auth.verify(token);
+      const body = await readJsonBody(request);
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      const owner = typeof body.owner === 'string' ? body.owner : '';
+      const repo = typeof body.repo === 'string' ? body.repo : '';
+      await authorization.verifyProjectRole(jwt, projectId, token).catch(() => {
+        throw new GitAuthorizationError('Not a project member');
+      });
+      // manage check
+      const role = await authorization.verifyProjectRole(jwt, projectId, token);
+      if (role !== 'owner' && role !== 'admin') {
+        throw new GitAuthorizationError('Only the project owner or an admin can manage this repository');
+      }
+      const { repository, cloneUrl } = await github.connectRepositoryToProject(jwt, token, projectId, jwt.userId, { owner, repo });
+      if (!repoConnections) throw new Error('repository service unavailable');
+      const result = await repoConnections.importRepository(
+        { jwt, projectId, accessToken: token },
+        {
+          remoteUrl: cloneUrl,
+          provider: 'github',
+          providerMetadata: {
+            githubRepoId: repository.id,
+            fullName: repository.fullName,
+            owner: repository.owner,
+            name: repository.name,
+            defaultBranch: repository.defaultBranch,
+            private: repository.private,
+            htmlUrl: repository.htmlUrl,
+          },
+          authToken: await github.getAccessToken(jwt.userId),
+        },
+      );
+      // need token; fetch via account store indirectly not exposed. Instead store token in metadata? no.
+      sendJson(200, result);
+      return;
+    }
+
+    sendJson(404, { error: 'not_found' });
+  } catch (error) {
+    const mapped = mapError(error);
+    sendJson(mapped.status, mapped.body);
+  }
 }
 
 async function handleGitRequest(
@@ -1429,7 +1642,8 @@ async function handleGitRequest(
             ? body.projectId
             : undefined;
         const preview = await service.inspectRemote(jwt, token, remoteUrl, projectId);
-        sendJson(200, preview as unknown as Record<string, unknown>);
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify(preview as unknown as Record<string, unknown>));
         return;
       }
 
@@ -1441,13 +1655,100 @@ async function handleGitRequest(
           replaceStarterReadme: body.replaceStarterReadme === true,
         },
       );
-      sendJson(200, result as unknown as Record<string, unknown>);
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(result as unknown as Record<string, unknown>));
       return;
     }
 
-    sendJson(404, { error: 'not_found' });
+    response.writeHead(404, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: 'not_found' }));
   } catch (error) {
     const mapped = mapGitError(error);
-    sendJson(mapped.status, mapped.body);
+    response.writeHead(mapped.status, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(mapped.body));
   }
+}
+
+function mapGitError(error: unknown): { status: number; body: Record<string, unknown> } {
+  if (error instanceof AuthVerificationError) {
+    return { status: 401, body: { error: 'unauthorized' } };
+  }
+  if (error instanceof AuthAuthorizationError) {
+    return { status: 403, body: { error: 'forbidden' } };
+  }
+  if (error instanceof BranchSwitchConflictError) {
+    return {
+      status: 409,
+      body: {
+        error: error.message,
+        code: error.code,
+        conflicts: error.conflicts.map((conflict) => conflict.path),
+        conflictDetails: error.conflicts,
+      },
+    };
+  }
+  if (error instanceof PushRejectedError) {
+    return {
+      status: error.code === 'non_fast_forward' ? 409 : 422,
+      body: { error: error.message, code: error.code },
+    };
+  }
+  if (error instanceof PushAuthenticationRequiredError) {
+    return { status: 401, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof PushAuthenticationError) {
+    return { status: 403, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof PushNetworkError) {
+    return { status: 502, body: { error: error.message, code: error.code } };
+  }
+  if (
+    error instanceof BranchRefConflictError ||
+    error instanceof NoStagedChangesError ||
+    error instanceof RepositoryExistsError ||
+    error instanceof BranchExistsError ||
+    error instanceof BranchProtectedError ||
+    error instanceof RepositoryEmptyError ||
+    error instanceof WorkspaceSyncError
+  ) {
+    return { status: 409, body: { error: error.message, code: error.code } };
+  }
+  if (
+    error instanceof CommitFailedError ||
+    error instanceof StagingError ||
+    error instanceof PushError
+  ) {
+    return { status: 422, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof RepositoryConflictError) {
+    return {
+      status: 409,
+      body: { error: error.message, code: error.code, conflicts: error.conflicts },
+    };
+  }
+  if (error instanceof BranchNotFoundError) {
+    return { status: 404, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof BranchOperationError) {
+    return { status: 422, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof GitAuthorizationError) {
+    return { status: 403, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof RepositoryNotFoundError) {
+    return { status: 404, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof InvalidRepositoryError) {
+    return { status: 422, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof RepositoryImportError) {
+    return { status: 422, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof GitInputError) {
+    return { status: 400, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof GitError) {
+    return { status: 400, body: { error: error.message, code: error.code } };
+  }
+  return { status: 500, body: { error: 'git_request_failed' } };
 }

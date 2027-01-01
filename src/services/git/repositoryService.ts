@@ -10,6 +10,14 @@ import type {
   RepositoryConnection,
   RepositoryImportResult,
   ServiceError,
+  GitHubAccountStatus,
+  GitHubRepositorySummary,
+  GitHubPullRequestSummary,
+  GitHubPullRequestDetail,
+  GitHubPullRequestFile,
+  GitHubReviewSummary,
+  GitHubCommentSummary,
+  GitHubBranchSummary,
 } from '@/types/models';
 import { serviceFail, serviceOk, supabase } from '@/lib/supabase';
 
@@ -61,6 +69,48 @@ export interface RepositoryService {
     options?: { branch?: string; limit?: number; offset?: number },
   ): Promise<AsyncResult<GitCommitHistoryResult>>;
   push(projectId: string, branch?: string): Promise<AsyncResult<GitPushResult>>;
+
+  // GitHub integration
+  getGitHubAccountStatus(): Promise<AsyncResult<GitHubAccountStatus>>;
+  startGitHubOAuth(): Promise<AsyncResult<{ authorizationUrl: string; state: string }>>;
+  completeGitHubOAuth(code: string, state: string): Promise<AsyncResult<GitHubAccountStatus>>;
+  disconnectGitHub(): Promise<AsyncResult<{ disconnected: true }>>;
+  listGitHubRepositories(): Promise<AsyncResult<GitHubRepositorySummary[]>>;
+  listGitHubBranches(owner: string, repo: string): Promise<AsyncResult<GitHubBranchSummary[]>>;
+  listGitHubPullRequests(
+    owner: string,
+    repo: string,
+    state?: 'open' | 'closed' | 'all',
+  ): Promise<AsyncResult<GitHubPullRequestSummary[]>>;
+  getGitHubPullRequest(
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<AsyncResult<{ pullRequest: GitHubPullRequestDetail; files: GitHubPullRequestFile[] }>>;
+  createGitHubPullRequest(input: {
+    projectId?: string;
+    owner: string;
+    repo: string;
+    title: string;
+    body?: string;
+    head: string;
+    base: string;
+  }): Promise<AsyncResult<GitHubPullRequestSummary>>;
+  listGitHubReviews(owner: string, repo: string, number: number): Promise<AsyncResult<GitHubReviewSummary[]>>;
+  submitGitHubReview(input: {
+    owner: string;
+    repo: string;
+    number: number;
+    body?: string;
+    event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+  }): Promise<AsyncResult<GitHubReviewSummary>>;
+  listGitHubComments(owner: string, repo: string, number: number): Promise<AsyncResult<GitHubCommentSummary[]>>;
+  addGitHubComment(owner: string, repo: string, number: number, body: string): Promise<AsyncResult<GitHubCommentSummary>>;
+  connectGitHubRepositoryToProject(input: {
+    projectId: string;
+    owner: string;
+    repo: string;
+  }): Promise<AsyncResult<RepositoryImportResult>>;
 }
 
 function serverBaseUrl(): string | null {
@@ -282,6 +332,113 @@ export function createRepositoryService(): RepositoryService {
         method: 'POST',
         body: branch ? { projectId, branch } : { projectId },
       });
+    },
+
+    async getGitHubAccountStatus() {
+      return request<GitHubAccountStatus>('/github/account/status', { method: 'GET' });
+    },
+
+    async startGitHubOAuth() {
+      return request<{ authorizationUrl: string; state: string }>('/github/oauth/start', {
+        method: 'POST',
+        body: {},
+      });
+    },
+
+    async completeGitHubOAuth(code, state) {
+      return request<GitHubAccountStatus>('/github/oauth/callback', {
+        method: 'POST',
+        body: { code, state },
+      });
+    },
+
+    async disconnectGitHub() {
+      return request<{ disconnected: true }>('/github/disconnect', { method: 'POST', body: {} });
+    },
+
+    async listGitHubRepositories() {
+      const res = await request<{ repositories: GitHubRepositorySummary[] }>('/github/repositories', { method: 'GET' });
+      if (!res.ok) return res;
+      return serviceOk(res.data.repositories ?? []);
+    },
+
+    async listGitHubBranches(owner, repo) {
+      const params = new URLSearchParams({ owner, repo });
+      const res = await request<{ branches: GitHubBranchSummary[] }>(`/github/branches?${params.toString()}`, { method: 'GET' });
+      if (!res.ok) return res;
+      return serviceOk(res.data.branches ?? []);
+    },
+
+    async listGitHubPullRequests(owner, repo, state) {
+      const params = new URLSearchParams({ owner, repo });
+      if (state) params.set('state', state);
+      const res = await request<{ pullRequests: GitHubPullRequestSummary[] }>(`/github/pull-requests?${params.toString()}`, { method: 'GET' });
+      if (!res.ok) return res;
+      return serviceOk(res.data.pullRequests ?? []);
+    },
+
+    async getGitHubPullRequest(owner, repo, number) {
+      const params = new URLSearchParams({ owner, repo });
+      return request<{ pullRequest: GitHubPullRequestDetail; files: GitHubPullRequestFile[] }>(`/github/pull-requests/${number}?${params.toString()}`, { method: 'GET' });
+    },
+
+    async createGitHubPullRequest(input) {
+      const res = await request<{ pullRequest: GitHubPullRequestSummary }>('/github/pull-requests', {
+        method: 'POST',
+        body: {
+          projectId: input.projectId,
+          owner: input.owner,
+          repo: input.repo,
+          title: input.title,
+          body: input.body,
+          head: input.head,
+          base: input.base,
+        },
+      });
+      if (!res.ok) return res;
+      return serviceOk(res.data.pullRequest);
+    },
+
+    async listGitHubReviews(owner, repo, number) {
+      const params = new URLSearchParams({ owner, repo });
+      const res = await request<{ reviews: GitHubReviewSummary[] }>(`/github/pull-requests/${number}/reviews?${params.toString()}`, { method: 'GET' });
+      if (!res.ok) return res;
+      return serviceOk(res.data.reviews ?? []);
+    },
+
+    async submitGitHubReview(input) {
+      const params = new URLSearchParams({ owner: input.owner, repo: input.repo });
+      const res = await request<{ review: GitHubReviewSummary }>(`/github/pull-requests/${input.number}/reviews?${params.toString()}`, {
+        method: 'POST',
+        body: { body: input.body, event: input.event },
+      });
+      if (!res.ok) return res;
+      return serviceOk(res.data.review);
+    },
+
+    async listGitHubComments(owner, repo, number) {
+      const params = new URLSearchParams({ owner, repo });
+      const res = await request<{ comments: GitHubCommentSummary[] }>(`/github/pull-requests/${number}/comments?${params.toString()}`, { method: 'GET' });
+      if (!res.ok) return res;
+      return serviceOk(res.data.comments ?? []);
+    },
+
+    async addGitHubComment(owner, repo, number, body) {
+      const params = new URLSearchParams({ owner, repo });
+      const res = await request<{ comment: GitHubCommentSummary }>(`/github/pull-requests/${number}/comments?${params.toString()}`, {
+        method: 'POST',
+        body: { body },
+      });
+      if (!res.ok) return res;
+      return serviceOk(res.data.comment);
+    },
+
+    async connectGitHubRepositoryToProject(input) {
+      const res = await request<RepositoryImportResult>('/github/connect-repository', {
+        method: 'POST',
+        body: { projectId: input.projectId, owner: input.owner, repo: input.repo },
+      });
+      return res;
     },
   };
 }

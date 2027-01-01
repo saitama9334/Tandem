@@ -40,6 +40,9 @@ export interface RepositoryConnectionServiceOptions {
 export interface ImportRepositoryInput {
   remoteUrl: string;
   replaceStarterReadme?: boolean;
+  provider?: string;
+  providerMetadata?: Record<string, unknown>;
+  authToken?: string;
 }
 
 export interface InspectRepositoryResult extends RemoteRepositoryPreview {
@@ -119,8 +122,9 @@ export class RepositoryConnectionService {
     accessToken: string | undefined,
     remoteUrl: string,
     projectId?: string,
+    authToken?: string,
   ): Promise<InspectRepositoryResult> {
-    const preview = await this.engine.inspect(remoteUrl);
+    const preview = await this.engine.inspect(remoteUrl, authToken);
     let conflicts: string[] = [];
     let starterReadmeWillBeReplaced = false;
 
@@ -173,7 +177,7 @@ export class RepositoryConnectionService {
     }
 
     const snapshot = await this.workspace.inspectProject(projectId, accessToken);
-    const prepared = await this.engine.prepare(input.remoteUrl);
+    const prepared = await this.engine.prepare(input.remoteUrl, input.authToken);
 
     try {
       const preview = prepared.preview;
@@ -207,9 +211,11 @@ export class RepositoryConnectionService {
         {
           name: preview.name,
           defaultBranch: preview.defaultBranch,
-          provider: 'local',
+          provider: input.provider ?? 'local',
         },
       );
+
+
 
       const starterFile = replacingStarterReadme
         ? snapshot.files.find((file) => file.path === 'README.md') ?? null
@@ -274,7 +280,7 @@ export class RepositoryConnectionService {
         const connection: RepositoryConnection = {
           repositoryId: repository.identity.repositoryId,
           projectId,
-          provider: 'git',
+          provider: input.provider ?? 'git',
           remoteUrl: preview.remoteUrl,
           owner: preview.owner,
           name: preview.name,
@@ -286,7 +292,7 @@ export class RepositoryConnectionService {
           createdBy: actor.jwt.userId,
           createdAt: now,
           updatedAt: now,
-          providerMetadata: {},
+          providerMetadata: input.providerMetadata ?? {},
         };
         await this.connections.put(connection);
 

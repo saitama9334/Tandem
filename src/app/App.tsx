@@ -8,6 +8,7 @@ import { SignUpPage } from '@/features/auth/SignUpPage';
 import { ForgotPasswordPage } from '@/features/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '@/features/auth/ResetPasswordPage';
 import { OAuthCallbackPage } from '@/features/auth/OAuthCallbackPage';
+import { GitHubOAuthCallbackPage } from '@/features/auth/GitHubOAuthCallbackPage';
 import { InvitePage } from '@/features/invitations/InvitePage';
 import { TeamInvitePage } from '@/features/invitations/TeamInvitePage';
 import { OnboardingPage } from '@/features/onboarding/OnboardingPage';
@@ -39,6 +40,7 @@ export function App() {
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/auth/callback" element={<OAuthCallbackPage />} />
+        <Route path="/auth/github/callback" element={<GitHubOAuthCallbackPage />} />
         <Route path="/invite/:token" element={<InvitePage />} />
         <Route path="/team-invite/:token" element={<TeamInvitePage />} />
 

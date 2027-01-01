@@ -9,6 +9,7 @@ import { Alert, Button, Input, Modal, Skeleton } from '@/components/ui';
 import { formatDate } from '@/lib/format';
 import { RepositoryBranchesPanel } from './RepositoryBranchesPanel';
 import { RepositoryWorkflowPanel } from './RepositoryWorkflowPanel';
+import { GitHubIntegrationPanel } from './GitHubIntegrationPanel';
 
 interface RepositoryConnectionModalProps {
   open: boolean;
@@ -167,6 +168,7 @@ export function RepositoryConnectionModal({
 
       {!loading && !loadError && !result && connection && (
         <div className="prj-form">
+          <GitHubIntegrationPanel projectId={projectId} canManage={canManage} />
           <Alert tone="info" title="Connected repository">
             <div className="prj-form" style={{ gap: 4 }}>
               <span>

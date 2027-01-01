@@ -15,6 +15,8 @@ import { RepositoryAuthorization } from './git/service.js';
 import { GitStagingStore } from './git/stagingStore.js';
 import { GitWorkflowService } from './git/workflow.js';
 import { GitPushService } from './git/push.js';
+import { GitHubAccountStore } from './git/githubAccountStore.js';
+import { GitHubIntegrationService } from './git/githubService.js';
 
 /**
  * Production wiring for the collaboration server.
@@ -262,6 +264,19 @@ export async function createCollaborationServer(
     access: gitAccess,
   });
 
+  const githubAccountStore = new GitHubAccountStore({
+    storageRoot: config.gitRepositoryRoot ?? gitDefaults.repositoryRoot,
+  });
+  const github = new GitHubIntegrationService({
+    accountStore: githubAccountStore,
+    gitStore,
+    connections: gitConnections,
+    authorization,
+    auth,
+    config: GitHubIntegrationService.createOAuthConfigFromEnv(),
+    fetchImpl: options.fetchImpl,
+  });
+
   return startLocalServer({
     host: config.host,
     port: config.port,
@@ -274,6 +289,7 @@ export async function createCollaborationServer(
     gitBranches,
     gitWorkflow,
     gitPush,
+    github,
   });
 }
 

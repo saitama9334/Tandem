@@ -116,8 +116,8 @@ export class GitImportEngine {
   }
 
   /** Inspect a remote repository and discard the staging clone. */
-  async inspect(remoteUrl: string): Promise<RemoteRepositoryPreview> {
-    const prepared = await this.prepare(remoteUrl);
+  async inspect(remoteUrl: string, authToken?: string): Promise<RemoteRepositoryPreview> {
+    const prepared = await this.prepare(remoteUrl, authToken);
     try {
       return prepared.preview;
     } finally {
@@ -128,8 +128,12 @@ export class GitImportEngine {
   /**
    * Clone and validate a remote repository into a staging directory.
    * The caller must adopt the staging directory or call cleanup().
+   *
+   * `authToken`, when provided, is passed to Git through an environment
+   * variable only (never through the URL or process arguments) so private
+   * repositories can be cloned without leaking credentials.
    */
-  async prepare(remoteUrl: string): Promise<PreparedRepositoryImport> {
+  async prepare(remoteUrl: string, authToken?: string): Promise<PreparedRepositoryImport> {
     const url = validateImportRemoteUrl(remoteUrl, this.allowLocalRemotes);
     const { owner, name } = parseRemoteOwnerAndName(url);
 
@@ -159,8 +163,15 @@ export class GitImportEngine {
       if (this.allowLocalRemotes) {
         cloneArgs.push('-c', 'protocol.file.allow=always');
       }
+      const cloneEnv: Record<string, string> = {};
+      if (authToken) {
+        const token = Buffer.from(`x-access-token:${authToken}`, 'utf8').toString('base64');
+        cloneEnv.GIT_CONFIG_COUNT = '1';
+        cloneEnv.GIT_CONFIG_KEY_0 = 'http.extraHeader';
+        cloneEnv.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${token}`;
+      }
       cloneArgs.push('clone', '--bare', '--no-hardlinks', '--quiet', url, stagingDirectory);
-      await runGit(cloneArgs, { cwd: this.root, timeoutMs: this.timeoutMs });
+      await runGit(cloneArgs, { cwd: this.root, timeoutMs: this.timeoutMs, env: cloneEnv });
 
       const bare = await git(['rev-parse', '--is-bare-repository']);
       if (bare.stdout.trim() !== 'true') {

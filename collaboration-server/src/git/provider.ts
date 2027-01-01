@@ -12,7 +12,17 @@ export interface GitProvider {
   readonly displayName: string;
   /** Whether talking to this provider's remotes needs stored credentials. */
   readonly requiresCredentials: boolean;
+  /** Optional capabilities advertised by the provider. */
+  readonly capabilities?: ReadonlySet<GitProviderCapability>;
 }
+
+export type GitProviderCapability =
+  | 'account_auth'
+  | 'repository_access'
+  | 'remote_metadata'
+  | 'branch_info'
+  | 'pull_requests'
+  | 'pull_request_reviews';
 
 /**
  * Provider label used for repositories stored only on Tandem's server.
@@ -22,4 +32,23 @@ export const localGitProvider: GitProvider = {
   id: 'local',
   displayName: 'Local repository storage',
   requiresCredentials: false,
+  capabilities: new Set(),
+};
+
+/**
+ * GitHub Git hosting provider. Capabilities are advertised so the core Git
+ * services can branch on capability instead of provider id.
+ */
+export const githubGitProvider: GitProvider = {
+  id: 'github',
+  displayName: 'GitHub',
+  requiresCredentials: true,
+  capabilities: new Set<GitProviderCapability>([
+    'account_auth',
+    'repository_access',
+    'remote_metadata',
+    'branch_info',
+    'pull_requests',
+    'pull_request_reviews',
+  ]),
 };

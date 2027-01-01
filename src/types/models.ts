@@ -515,3 +515,77 @@ export interface RepositoryImportResult {
   replacedStarterReadme: boolean;
 }
 
+export interface GitHubAccountStatus {
+  connected: boolean;
+  githubUserId?: string;
+  login?: string;
+  scopes?: string[];
+  connectedAt?: string;
+  updatedAt?: string;
+}
+
+export interface GitHubRepositorySummary {
+  id: number;
+  owner: string;
+  name: string;
+  fullName: string;
+  defaultBranch: string;
+  private: boolean;
+  htmlUrl: string;
+  cloneUrl: string;
+}
+
+export interface GitHubPullRequestSummary {
+  number: number;
+  title: string;
+  body: string | null;
+  state: 'open' | 'closed';
+  draft: boolean;
+  head: string;
+  base: string;
+  user: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GitHubPullRequestDetail extends GitHubPullRequestSummary {
+  mergeable: boolean | null;
+  changedFiles: number;
+  additions: number;
+  deletions: number;
+  commits: number;
+  reviewState: string | null;
+  htmlUrl: string;
+}
+
+export interface GitHubPullRequestFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch?: string;
+}
+
+export interface GitHubReviewSummary {
+  id: number;
+  user: string | null;
+  state: string;
+  body: string | null;
+  submittedAt: string | null;
+}
+
+export interface GitHubCommentSummary {
+  id: number;
+  user: string | null;
+  body: string;
+  path: string | null;
+  line: number | null;
+  createdAt: string;
+}
+
+export interface GitHubBranchSummary {
+  name: string;
+  commitSha: string;
+  protected: boolean;
+}
+
