@@ -117,6 +117,45 @@ connection on a timer:
 Worst-case revocation delay equals the revalidation interval (15 seconds by
 default). This is periodic revalidation, not immediate revocation.
 
+## Git repository foundation (Phase 12.1)
+
+The server package now contains a provider-independent Git foundation under
+`src/git/`. It stores one isolated bare repository per project on the server
+filesystem and reuses the existing Supabase JWT authentication and project
+membership authorization.
+
+Storage layout (root from `GIT_REPOSITORY_ROOT`):
+
+- `<repositoryRoot>/<projectId>.git` — bare Git repository
+- `<repositoryRoot>/<projectId>.meta.json` — repository metadata
+
+Core pieces:
+
+- `repositoryStore.ts` — repository lifecycle, branches, commits, remotes and
+  sync state. All operations for one project are serialized by an in-process
+  mutex.
+- `gitRunner.ts` — runs Git with an argument array and `shell: false`, with a
+  sanitized environment so ambient `GIT_*` variables cannot redirect Git.
+- `paths.ts` — UUID project validation and root-containment checks. Storage
+  paths are derived only from validated project ids.
+- `service.ts` — `GitService` applies project authorization (members read;
+  owner/admin/member write; owner deletes) through the existing
+  `AuthorizationService`.
+- `provider.ts` — minimal `GitProvider` boundary; no GitHub-specific code is
+  imported by core operations. No credentials are stored yet.
+
+Environment variables:
+
+| Name | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `GIT_REPOSITORY_ROOT` | no | OS temp dir `tandem-git-repositories` | Bare repository storage root |
+| `GIT_DEFAULT_BRANCH` | no | `main` | Default branch for new repositories |
+| `GIT_COMMAND_TIMEOUT_MS` | no | `30000` | Git command timeout in milliseconds |
+
+This phase does not add GitHub OAuth, repository import, branch/commit UI,
+push/pull, pull requests, or HTTP routes for Git. Those belong to later
+subphases.
+
 ## Scripts and dependencies
 
 - `npm run typecheck`

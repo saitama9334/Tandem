@@ -10,3 +10,4 @@ dist-ssr
 *.tsbuildinfo
 .DS_Store
 *.log
+.tandem-git-repositories/
