@@ -19,20 +19,31 @@ import type { CheckpointEngine } from './checkpoints.js';
 import {
   RepositoryConnectionService,
   GitBranchService,
+  GitWorkflowService,
+  GitPushService,
   BranchExistsError,
   BranchNotFoundError,
   BranchOperationError,
   BranchProtectedError,
+  BranchRefConflictError,
   BranchSwitchConflictError,
+  CommitFailedError,
   GitAuthorizationError,
   GitError,
   GitInputError,
   InvalidRepositoryError,
+  NoStagedChangesError,
+  PushAuthenticationError,
+  PushAuthenticationRequiredError,
+  PushError,
+  PushNetworkError,
+  PushRejectedError,
   RepositoryConflictError,
   RepositoryEmptyError,
   RepositoryExistsError,
   RepositoryImportError,
   RepositoryNotFoundError,
+  StagingError,
   WorkspaceSyncError,
 } from './git/index.js';
 import {
@@ -149,6 +160,10 @@ export interface LocalServerOptions {
   repoConnections?: RepositoryConnectionService | null;
   /** Optional Git branch service for branch management endpoints. */
   gitBranches?: GitBranchService | null;
+  /** Optional Git workflow service for changes, staging, commit and history endpoints. */
+  gitWorkflow?: GitWorkflowService | null;
+  /** Optional Git push service for remote push endpoints. */
+  gitPush?: GitPushService | null;
 }
 
 export interface StartedLocalServer {
@@ -193,6 +208,8 @@ export async function startLocalServer(
   const checkpointEngine = options.checkpointEngine ?? null;
   const repoConnections = options.repoConnections ?? null;
   const gitBranches = options.gitBranches ?? null;
+  const gitWorkflow = options.gitWorkflow ?? null;
+  const gitPush = options.gitPush ?? null;
 
   // Fail closed: never run collaboration without authentication and
   // authorization configured.
@@ -219,7 +236,16 @@ export async function startLocalServer(
     }
 
     if (url.pathname.startsWith('/git/')) {
-      await handleGitRequest(request, response, url, auth, repoConnections, gitBranches);
+      await handleGitRequest(
+        request,
+        response,
+        url,
+        auth,
+        repoConnections,
+        gitBranches,
+        gitWorkflow,
+        gitPush,
+      );
       return;
     }
 
@@ -1142,13 +1168,24 @@ function mapGitError(error: unknown): { status: number; body: Record<string, unk
       },
     };
   }
-  if (error instanceof RepositoryConflictError) {
+  if (error instanceof PushRejectedError) {
     return {
-      status: 409,
-      body: { error: error.message, code: error.code, conflicts: error.conflicts },
+      status: error.code === 'non_fast_forward' ? 409 : 422,
+      body: { error: error.message, code: error.code },
     };
   }
+  if (error instanceof PushAuthenticationRequiredError) {
+    return { status: 401, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof PushAuthenticationError) {
+    return { status: 403, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof PushNetworkError) {
+    return { status: 502, body: { error: error.message, code: error.code } };
+  }
   if (
+    error instanceof BranchRefConflictError ||
+    error instanceof NoStagedChangesError ||
     error instanceof RepositoryExistsError ||
     error instanceof BranchExistsError ||
     error instanceof BranchProtectedError ||
@@ -1156,6 +1193,19 @@ function mapGitError(error: unknown): { status: number; body: Record<string, unk
     error instanceof WorkspaceSyncError
   ) {
     return { status: 409, body: { error: error.message, code: error.code } };
+  }
+  if (
+    error instanceof CommitFailedError ||
+    error instanceof StagingError ||
+    error instanceof PushError
+  ) {
+    return { status: 422, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof RepositoryConflictError) {
+    return {
+      status: 409,
+      body: { error: error.message, code: error.code, conflicts: error.conflicts },
+    };
   }
   if (error instanceof BranchNotFoundError) {
     return { status: 404, body: { error: error.message, code: error.code } };
@@ -1191,6 +1241,8 @@ async function handleGitRequest(
   auth: Auth,
   service: RepositoryConnectionService | null,
   branches: GitBranchService | null,
+  workflow: GitWorkflowService | null,
+  push: GitPushService | null,
 ): Promise<void> {
   const sendJson = (status: number, body: Record<string, unknown>): void => {
     response.writeHead(status, { 'Content-Type': 'application/json' });
@@ -1201,12 +1253,27 @@ async function handleGitRequest(
     url.pathname === '/git/branches' ||
     url.pathname === '/git/current-branch' ||
     url.pathname.startsWith('/git/branches/');
+  const isWorkflowPath =
+    url.pathname === '/git/changes' ||
+    url.pathname === '/git/stage' ||
+    url.pathname === '/git/unstage' ||
+    url.pathname === '/git/commit' ||
+    url.pathname === '/git/commits';
+  const isPushPath = url.pathname === '/git/push';
 
   if (isBranchPath && !branches) {
     sendJson(503, { error: 'git_unavailable' });
     return;
   }
-  if (!isBranchPath && !service) {
+  if (isWorkflowPath && !workflow) {
+    sendJson(503, { error: 'git_unavailable' });
+    return;
+  }
+  if (isPushPath && !push) {
+    sendJson(503, { error: 'git_unavailable' });
+    return;
+  }
+  if (!isBranchPath && !isWorkflowPath && !isPushPath && !service) {
     sendJson(503, { error: 'git_unavailable' });
     return;
   }
@@ -1214,6 +1281,78 @@ async function handleGitRequest(
   try {
     const token = extractAuthToken(request);
     const jwt = await auth.verify(token);
+
+    if (isWorkflowPath && workflow) {
+      const actor = (projectId: string) => ({ jwt, projectId, accessToken: token });
+      if (request.method === 'GET' && url.pathname === '/git/changes') {
+        const projectId = url.searchParams.get('projectId') ?? '';
+        const result = await workflow.getChanges(actor(projectId));
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/git/stage') {
+        const body = await readJsonBody(request);
+        const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+        const result = await workflow.stage(actor(projectId), {
+          path: body.path,
+          paths: body.paths,
+          all: body.all,
+        });
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/git/unstage') {
+        const body = await readJsonBody(request);
+        const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+        const result = await workflow.unstage(actor(projectId), {
+          path: body.path,
+          paths: body.paths,
+          all: body.all,
+        });
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/git/commit') {
+        const body = await readJsonBody(request);
+        const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+        const result = await workflow.commit(actor(projectId), {
+          message: body.message,
+          expectedHeadSha: body.expectedHeadSha,
+        });
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/git/commits') {
+        const projectId = url.searchParams.get('projectId') ?? '';
+        const branch = url.searchParams.get('branch');
+        const limit = url.searchParams.get('limit');
+        const offset = url.searchParams.get('offset');
+        const result = await workflow.listHistory(actor(projectId), {
+          branch: branch ?? undefined,
+          limit: limit ?? undefined,
+          offset: offset ?? undefined,
+        });
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      sendJson(404, { error: 'not_found' });
+      return;
+    }
+
+    if (isPushPath && push) {
+      if (request.method === 'POST' && url.pathname === '/git/push') {
+        const body = await readJsonBody(request);
+        const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+        const result = await push.push(
+          { jwt, projectId, accessToken: token },
+          { branch: body.branch },
+        );
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      sendJson(404, { error: 'not_found' });
+      return;
+    }
 
     if (isBranchPath && branches) {
       const actor = (projectId: string) => ({ jwt, projectId, accessToken: token });

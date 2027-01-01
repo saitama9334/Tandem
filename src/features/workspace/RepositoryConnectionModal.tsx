@@ -8,6 +8,7 @@ import { repositoryService } from '@/services';
 import { Alert, Button, Input, Modal, Skeleton } from '@/components/ui';
 import { formatDate } from '@/lib/format';
 import { RepositoryBranchesPanel } from './RepositoryBranchesPanel';
+import { RepositoryWorkflowPanel } from './RepositoryWorkflowPanel';
 
 interface RepositoryConnectionModalProps {
   open: boolean;
@@ -147,14 +148,19 @@ export function RepositoryConnectionModal({
             </div>
           </Alert>
           <Alert tone="info" title="One working copy">
-            The workspace files are now the working copy. Changes in Tandem do not push to the
-            remote repository yet.
+            The workspace files are the working copy of the selected branch. Review changes, stage
+            files and commit them below.
           </Alert>
           <RepositoryBranchesPanel
             projectId={projectId}
             canEdit={canEdit}
             hasUnsavedChanges={hasUnsavedChanges}
             onSwitched={() => onWorkspaceChanged()}
+          />
+          <RepositoryWorkflowPanel
+            projectId={projectId}
+            canEdit={canEdit}
+            hasUnsavedChanges={hasUnsavedChanges}
           />
         </div>
       )}
@@ -179,15 +185,20 @@ export function RepositoryConnectionModal({
               )}
             </div>
           </Alert>
-          <Alert tone="info" title="One source of truth for this phase">
-            The workspace files are the working copy. Changes in Tandem do not push back to the
-            remote repository yet.
+          <Alert tone="info" title="One source of truth">
+            The workspace files are the working copy. Commits stay in Tandem repository storage until
+            you push them to the connected remote.
           </Alert>
           <RepositoryBranchesPanel
             projectId={projectId}
             canEdit={canEdit}
             hasUnsavedChanges={hasUnsavedChanges}
             onSwitched={() => onWorkspaceChanged()}
+          />
+          <RepositoryWorkflowPanel
+            projectId={projectId}
+            canEdit={canEdit}
+            hasUnsavedChanges={hasUnsavedChanges}
           />
         </div>
       )}

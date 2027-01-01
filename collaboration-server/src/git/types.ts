@@ -78,6 +78,59 @@ export interface RepositorySyncStatus {
   readonly remoteSha: string | null;
 }
 
+export type ChangeType = 'added' | 'modified' | 'deleted' | 'renamed';
+
+export interface WorkspaceChange {
+  readonly path: string;
+  readonly type: ChangeType;
+  readonly fromPath?: string;
+}
+
+export interface ChangesResult {
+  /** The branch that was compared with the workspace. */
+  readonly branch: string;
+  readonly currentBranch: string | null;
+  readonly defaultBranch: string;
+  readonly headSha: string | null;
+  readonly clean: boolean;
+  readonly unchangedCount: number;
+  readonly staged: WorkspaceChange[];
+  readonly unstaged: WorkspaceChange[];
+}
+
+export interface CommitResult {
+  readonly sha: string;
+  readonly branch: string;
+  readonly message: string;
+  readonly subject: string;
+  readonly authorName: string;
+  readonly authorEmail: string;
+  readonly committedAt: string;
+  readonly parentSha: string | null;
+  readonly treeSha: string;
+  readonly filesChanged: number;
+}
+
+export interface CommitHistoryResult {
+  readonly branch: string | null;
+  readonly currentBranch: string | null;
+  readonly defaultBranch: string;
+  readonly headSha: string | null;
+  readonly commits: CommitRef[];
+  readonly hasMore: boolean;
+  readonly limit: number;
+  readonly offset: number;
+}
+
+export interface PushResult {
+  readonly branch: string;
+  readonly commitSha: string;
+  readonly remoteUrl: string;
+  readonly remoteBranchExisted: boolean;
+  readonly upToDate: boolean;
+  readonly pushed: boolean;
+}
+
 export interface InitializeRepositoryInput {
   readonly name?: string;
   readonly defaultBranch?: string;

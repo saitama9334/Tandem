@@ -436,6 +436,66 @@ export interface BranchSwitchResult extends BranchListResult {
   preservedChanges: number;
 }
 
+export type GitChangeType = 'added' | 'modified' | 'deleted' | 'renamed';
+
+export interface GitWorkspaceChange {
+  path: string;
+  type: GitChangeType;
+  fromPath?: string;
+}
+
+export interface GitChangesResult {
+  branch: string;
+  currentBranch: string | null;
+  defaultBranch: string;
+  headSha: string | null;
+  clean: boolean;
+  unchangedCount: number;
+  staged: GitWorkspaceChange[];
+  unstaged: GitWorkspaceChange[];
+}
+
+export interface GitCommitRef {
+  sha: string;
+  subject: string;
+  authorName: string;
+  authorEmail: string;
+  committedAt: string;
+}
+
+export interface GitCommitResult {
+  sha: string;
+  branch: string;
+  message: string;
+  subject: string;
+  authorName: string;
+  authorEmail: string;
+  committedAt: string;
+  parentSha: string | null;
+  treeSha: string;
+  filesChanged: number;
+}
+
+export interface GitCommitHistoryResult {
+  branch: string | null;
+  currentBranch: string | null;
+  defaultBranch: string;
+  headSha: string | null;
+  commits: GitCommitRef[];
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+}
+
+export interface GitPushResult {
+  branch: string;
+  commitSha: string;
+  remoteUrl: string;
+  remoteBranchExisted: boolean;
+  upToDate: boolean;
+  pushed: boolean;
+}
+
 export interface RepositoryImportResult {
   connection: RepositoryConnection;
   repository: {

@@ -12,3 +12,8 @@ export * from './workspaceGateway.js';
 export * from './connectionService.js';
 export * from './treeFiles.js';
 export * from './branches.js';
+export * from './stagingStore.js';
+export * from './changes.js';
+export * from './workflow.js';
+export * from './remoteCredentials.js';
+export * from './push.js';

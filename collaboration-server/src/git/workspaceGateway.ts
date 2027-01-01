@@ -70,6 +70,11 @@ export interface WorkspaceGateway {
   createFolder(projectId: string, path: string, accessToken: string): Promise<void>;
   deleteFolder(folderId: string, accessToken: string): Promise<void>;
   createInitialVersion(input: InitialVersionInput): Promise<InitialVersionOutcome>;
+  /** Resolve the signed-in user's display name and commit email when available. */
+  resolveUserIdentity?(
+    userId: string,
+    accessToken: string,
+  ): Promise<{ name: string; email: string } | null>;
 }
 
 export interface SupabaseWorkspaceGatewayOptions {
@@ -342,6 +347,30 @@ export class SupabaseWorkspaceGateway implements WorkspaceGateway {
     }
     if (status !== 'ok' && status !== 'not_found') {
       throw new RepositoryImportError('A project folder could not be removed during the branch switch.');
+    }
+  }
+
+  async resolveUserIdentity(
+    userId: string,
+    accessToken: string,
+  ): Promise<{ name: string; email: string } | null> {
+    try {
+      const escaped = encodeURIComponent(userId);
+      const result = await this.request(
+        `${this.baseUrl}/rest/v1/profiles?id=eq.${escaped}&select=display_name,username&limit=1`,
+        { method: 'GET' },
+        { apikey: this.anonKey, Authorization: `Bearer ${accessToken}` },
+      );
+      if (!result.ok || !Array.isArray(result.body)) return null;
+      const row = result.body[0];
+      if (!isRecord(row)) return null;
+      const displayName = typeof row.display_name === 'string' ? row.display_name.trim() : '';
+      const username = typeof row.username === 'string' ? row.username.trim() : '';
+      const name = displayName.length > 0 ? displayName : 'Tandem user';
+      const local = username.length > 0 ? username : userId;
+      return { name, email: `${local}@users.tandem.local` };
+    } catch {
+      return null;
     }
   }
 

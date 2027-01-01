@@ -12,6 +12,9 @@ import { SupabaseWorkspaceGateway } from './git/workspaceGateway.js';
 import { RepositoryConnectionService } from './git/connectionService.js';
 import { GitBranchService } from './git/branches.js';
 import { RepositoryAuthorization } from './git/service.js';
+import { GitStagingStore } from './git/stagingStore.js';
+import { GitWorkflowService } from './git/workflow.js';
+import { GitPushService } from './git/push.js';
 
 /**
  * Production wiring for the collaboration server.
@@ -238,11 +241,25 @@ export async function createCollaborationServer(
     engine: gitImportEngine,
     workspace: gitWorkspace,
   });
+  const gitStaging = new GitStagingStore(gitStore.root);
   const gitBranches = new GitBranchService({
     store: gitStore,
     connections: gitConnections,
     access: gitAccess,
     workspace: gitWorkspace,
+    staging: gitStaging,
+  });
+  const gitWorkflow = new GitWorkflowService({
+    store: gitStore,
+    connections: gitConnections,
+    access: gitAccess,
+    workspace: gitWorkspace,
+    staging: gitStaging,
+  });
+  const gitPush = new GitPushService({
+    store: gitStore,
+    connections: gitConnections,
+    access: gitAccess,
   });
 
   return startLocalServer({
@@ -255,6 +272,8 @@ export async function createCollaborationServer(
     checkpointEngine,
     repoConnections,
     gitBranches,
+    gitWorkflow,
+    gitPush,
   });
 }
 

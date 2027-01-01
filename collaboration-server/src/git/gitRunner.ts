@@ -18,6 +18,8 @@ export interface GitRunOptions {
   cwd: string;
   timeoutMs?: number;
   maxBuffer?: number;
+  /** Extra environment variables for this command only. Never log them. */
+  env?: Record<string, string>;
 }
 
 export interface GitRunResult {
@@ -53,10 +55,21 @@ export async function runGit(
     }
   }
 
+  const env = sanitizedEnv();
+  for (const [key, value] of Object.entries(options.env ?? {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new GitInputError('Invalid Git environment variable');
+    }
+    if (typeof value !== 'string' || value.includes('\0')) {
+      throw new GitInputError('Invalid Git environment value');
+    }
+    env[key] = value;
+  }
+
   try {
     const { stdout, stderr } = await execFileAsync('git', args as string[], {
       cwd: options.cwd,
-      env: sanitizedEnv(),
+      env,
       timeout: options.timeoutMs ?? 30_000,
       maxBuffer: options.maxBuffer ?? 4 * 1024 * 1024,
       windowsHide: true,

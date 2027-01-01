@@ -138,6 +138,84 @@ export class WorkspaceSyncError extends GitError {
   }
 }
 
+/** Staging state or a staged snapshot could not be saved. */
+export class StagingError extends GitError {
+  constructor(message = 'The change could not be staged.') {
+    super(message, 'staging_failed');
+    this.name = 'StagingError';
+  }
+}
+
+/** No staged changes exist to commit. */
+export class NoStagedChangesError extends GitError {
+  constructor(message = 'There are no staged changes to commit.') {
+    super(message, 'no_staged_changes');
+    this.name = 'NoStagedChangesError';
+  }
+}
+
+/** The branch reference changed while a commit was being prepared. */
+export class BranchRefConflictError extends GitError {
+  constructor(
+    message = 'The branch changed while the commit was being prepared. Refresh and try again.',
+  ) {
+    super(message, 'branch_ref_conflict');
+    this.name = 'BranchRefConflictError';
+  }
+}
+
+/** A commit failed safely and left the branch unchanged. */
+export class CommitFailedError extends GitError {
+  constructor(message = 'The commit could not be created. Nothing was changed.') {
+    super(message, 'commit_failed');
+    this.name = 'CommitFailedError';
+  }
+}
+
+/** The remote needs credentials and no secure credential provider supplied them. */
+export class PushAuthenticationRequiredError extends GitError {
+  constructor(
+    message = 'This remote needs credentials. Connect a Git account or configure a credential provider before pushing.',
+  ) {
+    super(message, 'push_authentication_required');
+    this.name = 'PushAuthenticationRequiredError';
+  }
+}
+
+/** The remote rejected the supplied credentials. */
+export class PushAuthenticationError extends GitError {
+  constructor(message = 'The remote rejected the push credentials.') {
+    super(message, 'push_authentication_failed');
+    this.name = 'PushAuthenticationError';
+  }
+}
+
+/** The remote rejected the push, for example a non-fast-forward update. */
+export class PushRejectedError extends GitError {
+  constructor(message = 'The remote rejected the push.', code = 'push_rejected') {
+    super(message, code);
+    this.name = 'PushRejectedError';
+  }
+}
+
+/** The remote could not be reached because of a network failure. */
+export class PushNetworkError extends GitError {
+  constructor(
+    message = 'Could not reach the remote repository. Check your network connection and try again.',
+  ) {
+    super(message, 'network_error');
+    this.name = 'PushNetworkError';
+  }
+}
+
+/** The push could not be completed safely. */
+export class PushError extends GitError {
+  constructor(message = 'The push could not be completed.') {
+    super(message, 'push_failed');
+    this.name = 'PushError';
+  }
+}
+
 /** A Git command failed. Arguments are never passed through a shell. */
 export class GitCommandError extends GitError {
   constructor(

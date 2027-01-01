@@ -17,6 +17,7 @@ import {
 import { isValidBranchName } from './paths.js';
 import type { GitRepositoryStore, RepositoryContext } from './repositoryStore.js';
 import type { GitActor, RepositoryAuthorization } from './service.js';
+import type { GitStagingStore } from './stagingStore.js';
 import { DEFAULT_IMPORT_LIMITS, readTreeFiles, type TreeFile } from './treeFiles.js';
 import type {
   BranchListResult,
@@ -45,6 +46,7 @@ export interface GitBranchServiceOptions {
   connections: GitConnectionStore;
   access: RepositoryAuthorization;
   workspace: WorkspaceGateway;
+  staging?: GitStagingStore;
 }
 
 interface BranchRefRecord {
@@ -116,6 +118,7 @@ export function planBranchSwitch(
   baselineFiles: TreeFile[],
   targetFiles: TreeFile[],
   snapshot: WorkspaceSnapshot,
+  stagedPaths: ReadonlySet<string> = new Set(),
 ): SwitchPlan {
   const baseline = new Map(baselineFiles.map((file) => [file.path, file.content]));
   const target = new Map(targetFiles.map((file) => [file.path, file.content]));
@@ -144,6 +147,13 @@ export function planBranchSwitch(
     const branchChanged = base !== next;
 
     if (dirty && branchChanged) {
+      // A staged path has its own snapshot in the source branch's staging
+      // state, so switching branches does not lose that change. Apply the
+      // target version to the workspace and keep the staged snapshot.
+      if (stagedPaths.has(filePath)) {
+        if (next !== undefined) desired.set(filePath, next);
+        continue;
+      }
       const matchesTarget =
         current === undefined
           ? next === undefined
@@ -221,12 +231,14 @@ export class GitBranchService {
   private readonly connections: GitConnectionStore;
   private readonly access: RepositoryAuthorization;
   private readonly workspace: WorkspaceGateway;
+  private readonly staging: GitStagingStore | undefined;
 
   constructor(options: GitBranchServiceOptions) {
     this.store = options.store;
     this.connections = options.connections;
     this.access = options.access;
     this.workspace = options.workspace;
+    this.staging = options.staging;
   }
 
   async listBranches(actor: GitActor): Promise<BranchListResult> {
@@ -341,6 +353,14 @@ export class GitBranchService {
         }
       }
 
+      if (this.staging) {
+        try {
+          await this.staging.renameBranch(context.projectId, name, newName);
+        } catch {
+          // Branch rename succeeded; staging state is best effort.
+        }
+      }
+
       const updatedRefs = refs
         .map((ref) => (ref.name === name ? { ...ref, name: newName } : ref))
         .sort((a, b) => a.name.localeCompare(b.name));
@@ -378,6 +398,13 @@ export class GitBranchService {
         ['update-ref', '-d', `refs/heads/${name}`],
         'The branch could not be deleted.',
       );
+      if (this.staging) {
+        try {
+          await this.staging.deleteBranch(context.projectId, name);
+        } catch {
+          // Branch delete succeeded; staging state is best effort.
+        }
+      }
       return this.buildList(
         context,
         refs.filter((ref) => ref.name !== name),
@@ -424,7 +451,15 @@ export class GitBranchService {
       const baselineFiles = await this.readBranchFiles(context, current, 'current');
       const targetFiles = await this.readBranchFiles(context, name, 'target');
       const snapshot = await this.workspace.inspectProject(projectId, accessToken);
-      const plan = planBranchSwitch(baselineFiles, targetFiles, snapshot);
+      let stagedPaths = new Set<string>();
+      if (this.staging) {
+        try {
+          stagedPaths = new Set(Array.from((await this.staging.getBranch(projectId, current)).keys()));
+        } catch {
+          stagedPaths = new Set<string>();
+        }
+      }
+      const plan = planBranchSwitch(baselineFiles, targetFiles, snapshot, stagedPaths);
 
       if (plan.conflicts.length > 0) {
         throw new BranchSwitchConflictError(

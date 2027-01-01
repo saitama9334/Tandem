@@ -2,6 +2,10 @@ import type {
   AsyncResult,
   BranchListResult,
   BranchSwitchResult,
+  GitChangesResult,
+  GitCommitHistoryResult,
+  GitCommitResult,
+  GitPushResult,
   InspectRepositoryPreview,
   RepositoryConnection,
   RepositoryImportResult,
@@ -38,6 +42,25 @@ export interface RepositoryService {
     newName: string,
   ): Promise<AsyncResult<BranchListResult>>;
   deleteBranch(projectId: string, name: string): Promise<AsyncResult<BranchListResult>>;
+  getChanges(projectId: string): Promise<AsyncResult<GitChangesResult>>;
+  stage(
+    projectId: string,
+    input: { path?: string; paths?: string[]; all?: boolean },
+  ): Promise<AsyncResult<GitChangesResult>>;
+  unstage(
+    projectId: string,
+    input: { path?: string; paths?: string[]; all?: boolean },
+  ): Promise<AsyncResult<GitChangesResult>>;
+  commit(
+    projectId: string,
+    message: string,
+    expectedHeadSha?: string,
+  ): Promise<AsyncResult<GitCommitResult>>;
+  listCommits(
+    projectId: string,
+    options?: { branch?: string; limit?: number; offset?: number },
+  ): Promise<AsyncResult<GitCommitHistoryResult>>;
+  push(projectId: string, branch?: string): Promise<AsyncResult<GitPushResult>>;
 }
 
 function serverBaseUrl(): string | null {
@@ -46,7 +69,10 @@ function serverBaseUrl(): string | null {
   return raw.replace(/^wss?:\/\//i, 'http://').replace(/\/+$/, '');
 }
 
-function mapServerError(status: number, raw: string): string {
+function mapServerError(status: number, raw: string, code: string): string {
+  if (code === 'push_authentication_required' || code === 'push_authentication_failed') {
+    return raw || 'This remote needs credentials before you can push.';
+  }
   if (status === 401) return 'Your session has ended. Sign in again.';
   if (status === 403) {
     return 'You do not have permission to do this. Ask the project owner or an admin.';
@@ -124,7 +150,11 @@ async function request<T>(
       : undefined;
     const error: ServiceError = {
       code: typeof record.code === 'string' ? record.code : 'request_failed',
-      message: mapServerError(response.status, rawError),
+      message: mapServerError(
+        response.status,
+        rawError,
+        typeof record.code === 'string' ? record.code : '',
+      ),
     };
     if (conflicts && conflicts.length > 0) error.conflicts = conflicts;
     if (conflictDetails && conflictDetails.length > 0) error.conflictDetails = conflictDetails;
@@ -206,6 +236,51 @@ export function createRepositoryService(): RepositoryService {
       return request<BranchListResult>('/git/branches/delete', {
         method: 'POST',
         body: { projectId, name },
+      });
+    },
+
+    async getChanges(projectId) {
+      return request<GitChangesResult>(
+        `/git/changes?projectId=${encodeURIComponent(projectId)}`,
+        { method: 'GET' },
+      );
+    },
+
+    async stage(projectId, input) {
+      return request<GitChangesResult>('/git/stage', {
+        method: 'POST',
+        body: { projectId, ...input },
+      });
+    },
+
+    async unstage(projectId, input) {
+      return request<GitChangesResult>('/git/unstage', {
+        method: 'POST',
+        body: { projectId, ...input },
+      });
+    },
+
+    async commit(projectId, message, expectedHeadSha) {
+      return request<GitCommitResult>('/git/commit', {
+        method: 'POST',
+        body: { projectId, message, expectedHeadSha },
+      });
+    },
+
+    async listCommits(projectId, options) {
+      const params = new URLSearchParams({ projectId });
+      if (options?.branch) params.set('branch', options.branch);
+      if (options?.limit !== undefined) params.set('limit', String(options.limit));
+      if (options?.offset !== undefined) params.set('offset', String(options.offset));
+      return request<GitCommitHistoryResult>(`/git/commits?${params.toString()}`, {
+        method: 'GET',
+      });
+    },
+
+    async push(projectId, branch) {
+      return request<GitPushResult>('/git/push', {
+        method: 'POST',
+        body: branch ? { projectId, branch } : { projectId },
       });
     },
   };

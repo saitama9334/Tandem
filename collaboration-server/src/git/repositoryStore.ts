@@ -61,7 +61,7 @@ export interface RepositoryContext {
   readonly root: string;
   git(
     args: string[],
-    options?: { maxBuffer?: number },
+    options?: { maxBuffer?: number; env?: Record<string, string> },
   ): Promise<{ stdout: string; stderr: string }>;
 }
 
@@ -283,6 +283,7 @@ export class GitRepositoryStore {
       await this.assertRealPathInsideRoot(directory);
       await fs.rm(directory, { recursive: true, force: true });
       await fs.rm(metaPath, { force: true });
+      await fs.rm(path.join(this.root, `${id}.staging.json`), { force: true }).catch(() => undefined);
     });
   }
 
@@ -503,11 +504,12 @@ export class GitRepositoryStore {
       const opened = await this.openRepository(id);
       const hooksDirectory = path.join(this.root, '.nohooks');
       await fs.mkdir(hooksDirectory, { recursive: true });
-      const git = (args: string[], options: { maxBuffer?: number } = {}) =>
+      const git = (args: string[], options: { maxBuffer?: number; env?: Record<string, string> } = {}) =>
         runGit(['-c', `core.hooksPath=${hooksDirectory}`, ...args], {
           cwd: opened.directory,
           timeoutMs: this.timeoutMs,
           maxBuffer: options.maxBuffer ?? 4 * 1024 * 1024,
+          env: options.env,
         });
       return fn({
         projectId: id,
