@@ -59,6 +59,7 @@ export interface CollaborationServerConfig {
   gitDefaultBranch?: string;
   gitCommandTimeoutMs?: number;
   gitImportTimeoutMs?: number;
+  corsAllowedOrigins?: string[];
 }
 
 export interface CollaborationServerEnvOptions {
@@ -139,6 +140,11 @@ export function loadConfigFromEnv(
     'GIT_IMPORT_TIMEOUT_MS',
   );
 
+  const corsAllowedOriginsRaw = firstNonEmpty(env.COLLABORATION_CORS_ORIGINS, env.CORS_ALLOWED_ORIGINS);
+  const corsAllowedOrigins = corsAllowedOriginsRaw
+    ? corsAllowedOriginsRaw.split(',').map((value) => value.trim()).filter(Boolean)
+    : ['http://127.0.0.1:5173', 'http://localhost:5173'];
+
   if (!supabaseUrl) {
     throw new Error('SUPABASE_URL is required for JWT verification');
   }
@@ -168,6 +174,7 @@ export function loadConfigFromEnv(
     gitDefaultBranch: gitConfig.defaultBranch,
     gitCommandTimeoutMs: gitConfig.commandTimeoutMs,
     gitImportTimeoutMs,
+    corsAllowedOrigins,
   };
 }
 
@@ -300,6 +307,7 @@ export async function createCollaborationServer(
     gitPush,
     github,
     execution,
+    corsAllowedOrigins: config.corsAllowedOrigins,
     terminal,
     preview,
   });

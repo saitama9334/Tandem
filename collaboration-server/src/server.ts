@@ -173,6 +173,8 @@ export interface LocalServerOptions {
   terminal?: import('./execution/terminalService.js').TerminalService | null;
   /** Optional preview service. */
   preview?: import('./execution/previewService.js').PreviewService | null;
+  /** Browser origins allowed to call the collaboration HTTP endpoints. */
+  corsAllowedOrigins?: string[];
 }
 
 export interface StartedLocalServer {
@@ -223,6 +225,9 @@ export async function startLocalServer(
   const execution = options.execution ?? null;
   const terminal = options.terminal ?? null;
   const preview = options.preview ?? null;
+  const allowedOrigins = new Set(
+    (options.corsAllowedOrigins ?? []).map((origin) => origin.trim().replace(/\/+$/, '')).filter(Boolean),
+  );
 
   // Fail closed: never run collaboration without authentication and
   // authorization configured.
@@ -238,20 +243,26 @@ export async function startLocalServer(
   const handleHttpRequest = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? '/', 'http://localhost');
 
-    // Allow browser clients on another origin (the Vite dev server or a
-    // deployed frontend) to call the collaboration HTTP endpoints. The server
-    // authenticates every request with a bearer token, so reflecting the
-    // request origin is safe here.
-    const origin = request.headers.origin;
-    if (typeof origin === 'string' && origin.length > 0) {
+    // Allow only explicitly trusted browser origins to call the collaboration
+    // HTTP endpoints. Reflecting an arbitrary Origin would let any website
+    // make authenticated cross-origin requests with a user's bearer token.
+    const origin = typeof request.headers.origin === 'string' ? request.headers.origin.trim().replace(/\/+$/, '') : '';
+    const originAllowed = origin.length > 0 && allowedOrigins.has(origin);
+
+    if (originAllowed) {
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Vary', 'Origin');
+      response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      response.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      response.setHeader('Access-Control-Max-Age', '86400');
     }
-    response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    response.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-    response.setHeader('Access-Control-Max-Age', '86400');
 
     if (request.method === 'OPTIONS') {
+      if (!originAllowed) {
+        response.writeHead(403, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'origin_not_allowed' }));
+        return;
+      }
       response.writeHead(204);
       response.end();
       return;
