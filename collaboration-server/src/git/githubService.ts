@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AuthorizationService } from '../authorization.js';
 import type { Auth, VerifiedJwt } from '../auth.js';
 import { GitAuthorizationError, GitInputError } from './errors.js';
@@ -22,9 +24,15 @@ import type { GitConnectionStore } from './connections.js';
 import { githubGitProvider } from './provider.js';
 
 interface OAuthStateEntry {
+  state: string;
   userId: string;
   createdAt: number;
   used: boolean;
+}
+
+interface OAuthStateFile {
+  version: 1;
+  states: OAuthStateEntry[];
 }
 
 export interface GitHubIntegrationServiceOptions {
@@ -48,7 +56,7 @@ export class GitHubIntegrationService {
   private readonly auth: Auth;
   private readonly config: GitHubOAuthConfig;
   private readonly fetchImpl: typeof fetch;
-  private readonly states = new Map<string, OAuthStateEntry>();
+  private readonly stateFilePath: string;
 
   constructor(options: GitHubIntegrationServiceOptions) {
     this.accountStore = options.accountStore;
@@ -58,6 +66,41 @@ export class GitHubIntegrationService {
     this.auth = options.auth;
     this.config = options.config;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.stateFilePath = path.join(this.accountStore.root, 'github-oauth-states.json');
+  }
+
+  private loadOAuthStates(): OAuthStateEntry[] {
+    try {
+      const raw = fs.readFileSync(this.stateFilePath, 'utf8');
+      const parsed = JSON.parse(raw) as OAuthStateFile;
+      if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.states)) return [];
+      const now = Date.now();
+      return parsed.states.filter((entry) => {
+        if (!entry || typeof entry.state !== 'string') return false;
+        if (typeof entry.userId !== 'string') return false;
+        if (typeof entry.createdAt !== 'number') return false;
+        if (now - entry.createdAt > STATE_TTL_MS * 2) return false;
+        return true;
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  private saveOAuthStates(states: OAuthStateEntry[]): void {
+    try {
+      fs.mkdirSync(path.dirname(this.stateFilePath), { recursive: true });
+      const payload: OAuthStateFile = { version: 1, states };
+      const temp = `${this.stateFilePath}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify(payload, null, 2), 'utf8');
+      fs.renameSync(temp, this.stateFilePath);
+    } catch {
+      try {
+        fs.writeFileSync(this.stateFilePath, JSON.stringify({ version: 1, states }, null, 2), 'utf8');
+      } catch {
+        // Best effort; OAuth state remains in memory for this request only.
+      }
+    }
   }
 
   private apiFor(record: GitHubAccountRecord): GitHubApiClient {
@@ -113,7 +156,12 @@ export class GitHubIntegrationService {
 
   startOAuth(userId: string): { authorizationUrl: string; state: string } {
     const state = crypto.randomBytes(32).toString('hex');
-    this.states.set(state, { userId, createdAt: Date.now(), used: false });
+    const states = this.loadOAuthStates();
+    states.push({ state, userId, createdAt: Date.now(), used: false });
+    // Keep only recent, unused states to bound the file.
+    const cutoff = Date.now() - STATE_TTL_MS * 2;
+    const trimmed = states.filter((entry) => entry.createdAt >= cutoff).slice(-1000);
+    this.saveOAuthStates(trimmed);
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,
@@ -126,15 +174,19 @@ export class GitHubIntegrationService {
 
   async completeOAuth(userId: string, code: string, state: string): Promise<GitHubPublicAccount> {
     if (typeof code !== 'string' || code.trim() === '') throw new GitInputError('Missing OAuth code');
-    const entry = this.states.get(state);
+    const states = this.loadOAuthStates();
+    const entry = states.find((item) => item.state === state);
     if (!entry || entry.used || entry.userId !== userId) {
       throw new GitInputError('Invalid or expired OAuth state');
     }
     if (Date.now() - entry.createdAt > STATE_TTL_MS) {
-      this.states.delete(state);
+      const remaining = states.filter((item) => item.state !== state);
+      this.saveOAuthStates(remaining);
       throw new GitInputError('OAuth state expired');
     }
+    // Single-use: mark used and persist before exchanging the code.
     entry.used = true;
+    this.saveOAuthStates(states);
 
     // Exchange code for token
     const tokenResponse = await this.fetchImpl(this.config.tokenUrl, {
@@ -171,7 +223,8 @@ export class GitHubIntegrationService {
       accessToken,
     };
     await this.accountStore.put(record);
-    this.states.delete(state);
+    const remaining = this.loadOAuthStates().filter((item) => item.state !== state);
+    this.saveOAuthStates(remaining);
     return {
       connected: true,
       githubUserId: record.githubUserId,
