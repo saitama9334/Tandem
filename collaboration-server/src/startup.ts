@@ -10,6 +10,7 @@ import { GitConnectionStore } from './git/connections.js';
 import { GitImportEngine } from './git/importEngine.js';
 import { SupabaseWorkspaceGateway } from './git/workspaceGateway.js';
 import { RepositoryConnectionService } from './git/connectionService.js';
+import { GitBranchService } from './git/branches.js';
 import { RepositoryAuthorization } from './git/service.js';
 
 /**
@@ -229,11 +230,18 @@ export async function createCollaborationServer(
     supabaseServiceRoleKey: config.supabaseServiceRoleKey,
     fetchImpl: options.fetchImpl,
   });
+  const gitAccess = new RepositoryAuthorization(authorization);
   const repoConnections = new RepositoryConnectionService({
     store: gitStore,
     connections: gitConnections,
-    access: new RepositoryAuthorization(authorization),
+    access: gitAccess,
     engine: gitImportEngine,
+    workspace: gitWorkspace,
+  });
+  const gitBranches = new GitBranchService({
+    store: gitStore,
+    connections: gitConnections,
+    access: gitAccess,
     workspace: gitWorkspace,
   });
 
@@ -246,6 +254,7 @@ export async function createCollaborationServer(
     persistence,
     checkpointEngine,
     repoConnections,
+    gitBranches,
   });
 }
 

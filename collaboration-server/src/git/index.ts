@@ -10,3 +10,5 @@ export * from './connections.js';
 export * from './importEngine.js';
 export * from './workspaceGateway.js';
 export * from './connectionService.js';
+export * from './treeFiles.js';
+export * from './branches.js';

@@ -208,8 +208,10 @@ export type AsyncResult<T> =
 export interface ServiceError {
   code: string;
   message: string;
-  /** Set when a repository import conflicts with existing project files. */
+  /** Set when a repository import or branch switch conflicts with workspace files. */
   conflicts?: string[];
+  /** Extra detail for branch switch conflicts. */
+  conflictDetails?: Array<{ path: string; reason: string }>;
 }
 
 export type ProjectActivityEventType =
@@ -399,6 +401,7 @@ export interface RepositoryConnection {
   owner: string | null;
   name: string;
   defaultBranch: string;
+  currentBranch: string;
   status: RepositoryConnectionStatus;
   lastSyncedAt: string | null;
   lastSyncCommit: string | null;
@@ -406,6 +409,31 @@ export interface RepositoryConnection {
   createdAt: string;
   updatedAt: string;
   providerMetadata: Record<string, unknown>;
+}
+
+export interface BranchSummary {
+  name: string;
+  commitSha: string;
+  isDefault: boolean;
+  isCurrent: boolean;
+}
+
+export interface BranchListResult {
+  defaultBranch: string;
+  currentBranch: string | null;
+  branches: BranchSummary[];
+}
+
+export interface BranchSwitchResult extends BranchListResult {
+  previousBranch: string;
+  switched: boolean;
+  workspaceChanges: {
+    added: number;
+    updated: number;
+    deleted: number;
+    foldersDeleted: number;
+  };
+  preservedChanges: number;
 }
 
 export interface RepositoryImportResult {

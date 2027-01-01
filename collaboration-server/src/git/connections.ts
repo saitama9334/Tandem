@@ -33,6 +33,7 @@ function parseConnection(raw: string, expectedProjectId: string): RepositoryConn
     throw new InvalidRepositoryError('Repository connection metadata is invalid');
   }
   const { repositoryId, projectId, provider, remoteUrl, owner, name, defaultBranch, status } = parsed;
+  const { currentBranch } = parsed;
   const { lastSyncedAt, lastSyncCommit, createdBy, createdAt, updatedAt, providerMetadata } = parsed;
   if (!isUuid(repositoryId) || projectId !== expectedProjectId) {
     throw new InvalidRepositoryError('Repository connection metadata is invalid');
@@ -50,6 +51,10 @@ function parseConnection(raw: string, expectedProjectId: string): RepositoryConn
     throw new InvalidRepositoryError('Repository connection metadata is invalid');
   }
   if (!isValidBranchName(defaultBranch)) {
+    throw new InvalidRepositoryError('Repository connection metadata is invalid');
+  }
+  const resolvedCurrentBranch = currentBranch === undefined ? defaultBranch : currentBranch;
+  if (!isValidBranchName(resolvedCurrentBranch)) {
     throw new InvalidRepositoryError('Repository connection metadata is invalid');
   }
   if (typeof status !== 'string' || !STATUSES.has(status as ConnectionStatus)) {
@@ -79,6 +84,7 @@ function parseConnection(raw: string, expectedProjectId: string): RepositoryConn
     owner: owner ?? null,
     name,
     defaultBranch,
+    currentBranch: resolvedCurrentBranch,
     status: status as ConnectionStatus,
     lastSyncedAt: lastSyncedAt ?? null,
     lastSyncCommit: lastSyncCommit ?? null,

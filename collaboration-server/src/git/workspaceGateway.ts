@@ -21,9 +21,15 @@ export interface WorkspaceFileState {
   readonly content: string;
 }
 
+export interface WorkspaceFolderState {
+  readonly id: string;
+  readonly path: string;
+}
+
 export interface WorkspaceSnapshot {
   readonly files: WorkspaceFileState[];
   readonly folders: string[];
+  readonly folderEntries?: WorkspaceFolderState[];
   readonly hasVersions: boolean;
 }
 
@@ -54,6 +60,15 @@ export interface WorkspaceGateway {
     accessToken: string,
   ): Promise<WorkspaceCreatedFile>;
   deleteFile(fileId: string, accessToken: string): Promise<void>;
+  saveFile(
+    fileId: string,
+    path: string,
+    content: string,
+    expectedRevision: number,
+    accessToken: string,
+  ): Promise<{ revision: number }>;
+  createFolder(projectId: string, path: string, accessToken: string): Promise<void>;
+  deleteFolder(folderId: string, accessToken: string): Promise<void>;
   createInitialVersion(input: InitialVersionInput): Promise<InitialVersionOutcome>;
 }
 
@@ -143,7 +158,7 @@ export class SupabaseWorkspaceGateway implements WorkspaceGateway {
     }
 
     const foldersResult = await this.request(
-      `${this.baseUrl}/rest/v1/project_folders?project_id=eq.${escaped}&select=path`,
+      `${this.baseUrl}/rest/v1/project_folders?project_id=eq.${escaped}&select=id,path`,
       { method: 'GET' },
       authHeaders,
     );
@@ -151,8 +166,14 @@ export class SupabaseWorkspaceGateway implements WorkspaceGateway {
       throw new RepositoryImportError('Could not read the project folders.');
     }
     const folders: string[] = [];
+    const folderEntries: WorkspaceFolderState[] = [];
     for (const row of foldersResult.body) {
-      if (isRecord(row) && typeof row.path === 'string') folders.push(row.path);
+      if (isRecord(row) && typeof row.path === 'string') {
+        folders.push(row.path);
+        if (typeof row.id === 'string') {
+          folderEntries.push({ id: row.id, path: row.path });
+        }
+      }
     }
 
     const versionsResult = await this.request(
@@ -164,7 +185,7 @@ export class SupabaseWorkspaceGateway implements WorkspaceGateway {
       throw new RepositoryImportError('Could not read the project version history.');
     }
 
-    return { files, folders, hasVersions: versionsResult.body.length > 0 };
+    return { files, folders, folderEntries, hasVersions: versionsResult.body.length > 0 };
   }
 
   async createFile(
@@ -223,6 +244,104 @@ export class SupabaseWorkspaceGateway implements WorkspaceGateway {
     const status = typeof body.status === 'string' ? body.status : '';
     if (status !== 'ok' && status !== 'not_found') {
       throw new RepositoryImportError('A project file could not be removed during import cleanup.');
+    }
+  }
+
+  async saveFile(
+    fileId: string,
+    path: string,
+    content: string,
+    expectedRevision: number,
+    accessToken: string,
+  ): Promise<{ revision: number }> {
+    const result = await this.request(
+      `${this.baseUrl}/rest/v1/rpc/save_file`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          p_file_id: fileId,
+          p_content: content,
+          p_expected_revision: expectedRevision,
+        }),
+      },
+      {
+        apikey: this.anonKey,
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+    );
+    if (!result.ok) {
+      throw new RepositoryImportError(`The file could not be updated in the project: ${path}`);
+    }
+    const body = isRecord(result.body) ? result.body : {};
+    const status = typeof body.status === 'string' ? body.status : '';
+    if (status === 'not_allowed' || status === 'unauthenticated') {
+      throw new GitAuthorizationError('You do not have permission to change files in this project.');
+    }
+    if (status === 'conflict') {
+      throw new RepositoryConflictError(
+        `The file changed in the workspace during the branch switch: ${path}`,
+        [path],
+      );
+    }
+    if (status === 'collaborative') {
+      throw new RepositoryConflictError(
+        `The file has live collaborative state and cannot be changed by a branch switch: ${path}`,
+        [path],
+      );
+    }
+    if (status !== 'ok' || typeof body.revision !== 'number') {
+      throw new RepositoryImportError(`The file could not be updated in the project: ${path}`);
+    }
+    return { revision: body.revision };
+  }
+
+  async createFolder(projectId: string, path: string, accessToken: string): Promise<void> {
+    const result = await this.request(
+      `${this.baseUrl}/rest/v1/rpc/create_folder`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ p_project_id: projectId, p_path: path }),
+      },
+      {
+        apikey: this.anonKey,
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+    );
+    if (!result.ok) {
+      throw new RepositoryImportError('A project folder could not be restored.');
+    }
+    const body = isRecord(result.body) ? result.body : {};
+    const status = typeof body.status === 'string' ? body.status : '';
+    if (status === 'not_allowed' || status === 'unauthenticated') {
+      throw new GitAuthorizationError('You do not have permission to change files in this project.');
+    }
+    if (status !== 'ok' && status !== 'exists') {
+      throw new RepositoryImportError('A project folder could not be restored.');
+    }
+  }
+
+  async deleteFolder(folderId: string, accessToken: string): Promise<void> {
+    const result = await this.request(
+      `${this.baseUrl}/rest/v1/rpc/delete_folder`,
+      { method: 'POST', body: JSON.stringify({ p_folder_id: folderId }) },
+      {
+        apikey: this.anonKey,
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+    );
+    if (!result.ok) {
+      throw new RepositoryImportError('A project folder could not be removed during the branch switch.');
+    }
+    const body = isRecord(result.body) ? result.body : {};
+    const status = typeof body.status === 'string' ? body.status : '';
+    if (status === 'not_allowed' || status === 'unauthenticated') {
+      throw new GitAuthorizationError('You do not have permission to change files in this project.');
+    }
+    if (status !== 'ok' && status !== 'not_found') {
+      throw new RepositoryImportError('A project folder could not be removed during the branch switch.');
     }
   }
 

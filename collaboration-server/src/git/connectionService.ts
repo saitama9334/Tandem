@@ -279,6 +279,7 @@ export class RepositoryConnectionService {
           owner: preview.owner,
           name: preview.name,
           defaultBranch: repository.defaultBranch,
+          currentBranch: repository.defaultBranch,
           status: 'connected',
           lastSyncedAt: now,
           lastSyncCommit: preview.latestCommit?.sha ?? null,

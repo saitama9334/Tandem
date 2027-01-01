@@ -54,6 +54,17 @@ interface OpenedRepository {
   directory: string;
 }
 
+export interface RepositoryContext {
+  readonly projectId: string;
+  readonly metadata: RepositoryMetadata;
+  readonly directory: string;
+  readonly root: string;
+  git(
+    args: string[],
+    options?: { maxBuffer?: number },
+  ): Promise<{ stdout: string; stderr: string }>;
+}
+
 class Mutex {
   private tail: Promise<unknown> = Promise.resolve();
 
@@ -474,6 +485,37 @@ export class GitRepositoryStore {
         throw error;
       }
       return metadata;
+    });
+  }
+
+  /**
+   * Run a callback for one project while holding the per-project lock.
+   *
+   * The callback receives the repository directory and a Git runner with hooks
+   * disabled. Do not call other locking store methods from inside the callback.
+   */
+  async withRepository<T>(
+    projectId: string,
+    fn: (context: RepositoryContext) => Promise<T>,
+  ): Promise<T> {
+    const id = this.requireProjectId(projectId);
+    return this.mutexFor(id).run(async () => {
+      const opened = await this.openRepository(id);
+      const hooksDirectory = path.join(this.root, '.nohooks');
+      await fs.mkdir(hooksDirectory, { recursive: true });
+      const git = (args: string[], options: { maxBuffer?: number } = {}) =>
+        runGit(['-c', `core.hooksPath=${hooksDirectory}`, ...args], {
+          cwd: opened.directory,
+          timeoutMs: this.timeoutMs,
+          maxBuffer: options.maxBuffer ?? 4 * 1024 * 1024,
+        });
+      return fn({
+        projectId: id,
+        metadata: opened.metadata,
+        directory: opened.directory,
+        root: this.root,
+        git,
+      });
     });
   }
 

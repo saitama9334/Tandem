@@ -194,6 +194,56 @@ Relationship between the three states in this phase:
 This phase does not add GitHub OAuth, GitHub repository browsing, branch or
 commit UI, push/pull, pull requests, webhooks or AI Git operations.
 
+### Phase 12.3: Git branch management
+
+The server exposes authenticated local branch endpoints:
+
+- `GET /git/branches?projectId=<uuid>` — list branches with default and current
+  indicators.
+- `GET /git/current-branch?projectId=<uuid>` — return the current branch.
+- `POST /git/branches/create` — create a branch from the current branch.
+- `POST /git/branches/switch` — switch branches and update the workspace.
+- `POST /git/branches/rename` — rename a local branch.
+- `POST /git/branches/delete` — delete a local branch.
+
+All endpoints require a verified JWT. Listing and reading branches require
+project membership (viewers can read). Creating, switching, renaming and
+deleting require an editable project role (owner, admin or member). The
+current branch is stored in the connection metadata (`currentBranch`). The
+default branch cannot be renamed or deleted, and the current branch cannot be
+deleted.
+
+Branch switching uses the shared safe tree reader (`treeFiles.ts`), so files on
+the target branch must pass the same checks as an import (no symlinks or
+submodules, valid Tandem paths, size and count limits, no binary files).
+
+The workspace synchronization strategy:
+
+- The workspace is the working copy of the current branch. Saved workspace
+  edits that are not in Git are treated as uncommitted changes.
+- The server compares the current branch tree, the target branch tree and the
+  project files. Paths changed only in the workspace are kept.
+- If a path was changed in the workspace and also differs on the target
+  branch (or the target deletes or adds it differently), the switch is blocked
+  with structured conflicts. Nothing is changed.
+- Otherwise deletes, updates (through `save_file` with revision checks),
+  creates and empty-folder cleanup are applied. If any step fails, applied
+  changes are reversed, the stored current branch is kept, and the request
+  returns a structured error.
+- The whole operation holds the per-project repository lock shared with other
+  Git operations. Branch refs do not change during a switch; only the current
+  branch state and workspace files change.
+
+Limitations in this phase:
+
+- Empty repositories have no branches; creating or switching a branch returns
+  `empty_repository` until the repository has a commit.
+- `save_file` refuses files with live collaborative state. A switch that must
+  change such a file fails safely and rolls back.
+- The workspace UI blocks switching while open editor tabs have unsaved
+  client-side changes. Save or discard them first.
+- No commits, push, pull, merge or remote branch operations are added.
+
 ## Scripts and dependencies
 
 - `npm run typecheck`

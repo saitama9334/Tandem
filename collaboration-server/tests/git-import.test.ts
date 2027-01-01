@@ -97,6 +97,30 @@ class FakeWorkspace implements WorkspaceGateway {
     }
   }
 
+  async saveFile(
+    fileId: string,
+    _path: string,
+    content: string,
+    _expectedRevision: number,
+    _token: string,
+  ): Promise<{ revision: number }> {
+    for (const file of this.files.values()) {
+      if (file.id === fileId) {
+        file.content = content;
+        return { revision: 2 };
+      }
+    }
+    throw new RepositoryImportError('missing file');
+  }
+
+  async createFolder(_projectId: string, path: string, _token: string): Promise<void> {
+    this.folders.add(path);
+  }
+
+  async deleteFolder(_folderId: string, _token: string): Promise<void> {
+    // Not used by import tests.
+  }
+
   async createInitialVersion(input: InitialVersionInput): Promise<InitialVersionOutcome> {
     this.versions.push(input);
     return { versionId: `version-${this.versions.length}` };

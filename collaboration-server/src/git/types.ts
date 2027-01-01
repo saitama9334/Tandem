@@ -32,6 +32,30 @@ export interface BranchRef {
   readonly isDefault: boolean;
 }
 
+export interface BranchSummary extends BranchRef {
+  readonly isCurrent: boolean;
+}
+
+export interface BranchListResult {
+  readonly defaultBranch: string;
+  readonly currentBranch: string | null;
+  readonly branches: BranchSummary[];
+}
+
+export interface BranchSwitchChanges {
+  readonly added: number;
+  readonly updated: number;
+  readonly deleted: number;
+  readonly foldersDeleted: number;
+}
+
+export interface BranchSwitchResult extends BranchListResult {
+  readonly previousBranch: string;
+  readonly switched: boolean;
+  readonly workspaceChanges: BranchSwitchChanges;
+  readonly preservedChanges: number;
+}
+
 export interface CommitRef {
   readonly sha: string;
   readonly subject: string;
@@ -86,6 +110,7 @@ export interface RepositoryConnection {
   readonly owner: string | null;
   readonly name: string;
   readonly defaultBranch: string;
+  readonly currentBranch: string;
   readonly status: ConnectionStatus;
   readonly lastSyncedAt: string | null;
   readonly lastSyncCommit: string | null;

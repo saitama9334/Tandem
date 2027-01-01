@@ -60,6 +60,7 @@ export function WorkspacePage() {
   const [membersOpen, setMembersOpen] = useState(false);
   const [repositoryOpen, setRepositoryOpen] = useState(false);
   const [filesRefreshKey, setFilesRefreshKey] = useState(0);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState('');
@@ -219,36 +220,34 @@ export function WorkspacePage() {
         title={project.name}
         description={project.description || 'No description yet.'}
         actions={
-          canManage || isProjectOwner ? (
-            <>
-              {isProjectOwner && (
-                <Button variant="secondary" iconLeft={<UsersRound size={15} aria-hidden="true" />} onClick={() => void openTeam()}>
-                  Team
+          <>
+            <Button
+              variant="secondary"
+              iconLeft={<GitBranch size={15} aria-hidden="true" />}
+              onClick={() => setRepositoryOpen(true)}
+            >
+              Repository
+            </Button>
+            {isProjectOwner && (
+              <Button variant="secondary" iconLeft={<UsersRound size={15} aria-hidden="true" />} onClick={() => void openTeam()}>
+                Team
+              </Button>
+            )}
+            {canManage && (
+              <>
+                <Button
+                  variant="secondary"
+                  iconLeft={<Users size={15} aria-hidden="true" />}
+                  onClick={() => setMembersOpen(true)}
+                >
+                  Members
                 </Button>
-              )}
-              {canManage && (
-                <>
-                  <Button
-                    variant="secondary"
-                    iconLeft={<GitBranch size={15} aria-hidden="true" />}
-                    onClick={() => setRepositoryOpen(true)}
-                  >
-                    Repository
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    iconLeft={<Users size={15} aria-hidden="true" />}
-                    onClick={() => setMembersOpen(true)}
-                  >
-                    Members
-                  </Button>
-                  <Button variant="secondary" iconLeft={<PencilLine size={15} aria-hidden="true" />} onClick={openEdit}>
-                    Edit details
-                  </Button>
-                </>
-              )}
-            </>
-          ) : undefined
+                <Button variant="secondary" iconLeft={<PencilLine size={15} aria-hidden="true" />} onClick={openEdit}>
+                  Edit details
+                </Button>
+              </>
+            )}
+          </>
         }
         meta={
           <>
@@ -300,6 +299,7 @@ export function WorkspacePage() {
             onFilesChanged={(files, folders) =>
               setProject((prev) => (prev ? { ...prev, files, folders } : prev))
             }
+            onUnsavedChanges={setHasUnsavedChanges}
           />
         </div>
 
@@ -459,8 +459,11 @@ export function WorkspacePage() {
         open={repositoryOpen}
         projectId={project.id}
         canManage={canManage}
+        canEdit={project.role !== 'viewer'}
+        hasUnsavedChanges={hasUnsavedChanges}
         onClose={() => setRepositoryOpen(false)}
         onConnected={() => void handleRepositoryConnected()}
+        onWorkspaceChanged={() => void handleRepositoryConnected()}
       />
     </div>
   );

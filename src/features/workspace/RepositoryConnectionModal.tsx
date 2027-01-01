@@ -7,21 +7,28 @@ import type {
 import { repositoryService } from '@/services';
 import { Alert, Button, Input, Modal, Skeleton } from '@/components/ui';
 import { formatDate } from '@/lib/format';
+import { RepositoryBranchesPanel } from './RepositoryBranchesPanel';
 
 interface RepositoryConnectionModalProps {
   open: boolean;
   projectId: string;
   canManage: boolean;
+  canEdit: boolean;
+  hasUnsavedChanges: boolean;
   onClose(): void;
   onConnected(): void;
+  onWorkspaceChanged(): void;
 }
 
 export function RepositoryConnectionModal({
   open,
   projectId,
   canManage,
+  canEdit,
+  hasUnsavedChanges,
   onClose,
   onConnected,
+  onWorkspaceChanged,
 }: RepositoryConnectionModalProps) {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -106,7 +113,7 @@ export function RepositoryConnectionModal({
         if (!connecting) onClose();
       }}
       title="Git repository"
-      description="Connect an existing Git repository to this project. Imported files are added to the workspace. Ongoing sync is not part of this phase."
+      description="Connect a Git repository to this project and manage its local branches. Workspace files follow the selected branch. Ongoing sync is not part of this phase."
       footer={
         <Button variant="secondary" onClick={onClose} disabled={connecting}>
           Close
@@ -143,6 +150,12 @@ export function RepositoryConnectionModal({
             The workspace files are now the working copy. Changes in Tandem do not push to the
             remote repository yet.
           </Alert>
+          <RepositoryBranchesPanel
+            projectId={projectId}
+            canEdit={canEdit}
+            hasUnsavedChanges={hasUnsavedChanges}
+            onSwitched={() => onWorkspaceChanged()}
+          />
         </div>
       )}
 
@@ -170,6 +183,12 @@ export function RepositoryConnectionModal({
             The workspace files are the working copy. Changes in Tandem do not push back to the
             remote repository yet.
           </Alert>
+          <RepositoryBranchesPanel
+            projectId={projectId}
+            canEdit={canEdit}
+            hasUnsavedChanges={hasUnsavedChanges}
+            onSwitched={() => onWorkspaceChanged()}
+          />
         </div>
       )}
 

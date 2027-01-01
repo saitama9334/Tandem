@@ -18,14 +18,22 @@ import {
 import type { CheckpointEngine } from './checkpoints.js';
 import {
   RepositoryConnectionService,
+  GitBranchService,
+  BranchExistsError,
+  BranchNotFoundError,
+  BranchOperationError,
+  BranchProtectedError,
+  BranchSwitchConflictError,
   GitAuthorizationError,
   GitError,
   GitInputError,
   InvalidRepositoryError,
   RepositoryConflictError,
+  RepositoryEmptyError,
   RepositoryExistsError,
   RepositoryImportError,
   RepositoryNotFoundError,
+  WorkspaceSyncError,
 } from './git/index.js';
 import {
   AuthorizationService,
@@ -139,6 +147,8 @@ export interface LocalServerOptions {
   checkpointEngine?: CheckpointEngine | null;
   /** Optional repository connection service for Git import endpoints. */
   repoConnections?: RepositoryConnectionService | null;
+  /** Optional Git branch service for branch management endpoints. */
+  gitBranches?: GitBranchService | null;
 }
 
 export interface StartedLocalServer {
@@ -182,6 +192,7 @@ export async function startLocalServer(
   const persistence = options.persistence ?? null;
   const checkpointEngine = options.checkpointEngine ?? null;
   const repoConnections = options.repoConnections ?? null;
+  const gitBranches = options.gitBranches ?? null;
 
   // Fail closed: never run collaboration without authentication and
   // authorization configured.
@@ -208,7 +219,7 @@ export async function startLocalServer(
     }
 
     if (url.pathname.startsWith('/git/')) {
-      await handleGitRequest(request, response, url, auth, repoConnections);
+      await handleGitRequest(request, response, url, auth, repoConnections, gitBranches);
       return;
     }
 
@@ -1120,14 +1131,37 @@ function mapGitError(error: unknown): { status: number; body: Record<string, unk
   if (error instanceof AuthAuthorizationError) {
     return { status: 403, body: { error: 'forbidden' } };
   }
+  if (error instanceof BranchSwitchConflictError) {
+    return {
+      status: 409,
+      body: {
+        error: error.message,
+        code: error.code,
+        conflicts: error.conflicts.map((conflict) => conflict.path),
+        conflictDetails: error.conflicts,
+      },
+    };
+  }
   if (error instanceof RepositoryConflictError) {
     return {
       status: 409,
       body: { error: error.message, code: error.code, conflicts: error.conflicts },
     };
   }
-  if (error instanceof RepositoryExistsError) {
+  if (
+    error instanceof RepositoryExistsError ||
+    error instanceof BranchExistsError ||
+    error instanceof BranchProtectedError ||
+    error instanceof RepositoryEmptyError ||
+    error instanceof WorkspaceSyncError
+  ) {
     return { status: 409, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof BranchNotFoundError) {
+    return { status: 404, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof BranchOperationError) {
+    return { status: 422, body: { error: error.message, code: error.code } };
   }
   if (error instanceof GitAuthorizationError) {
     return { status: 403, body: { error: error.message, code: error.code } };
@@ -1156,13 +1190,23 @@ async function handleGitRequest(
   url: URL,
   auth: Auth,
   service: RepositoryConnectionService | null,
+  branches: GitBranchService | null,
 ): Promise<void> {
   const sendJson = (status: number, body: Record<string, unknown>): void => {
     response.writeHead(status, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify(body));
   };
 
-  if (!service) {
+  const isBranchPath =
+    url.pathname === '/git/branches' ||
+    url.pathname === '/git/current-branch' ||
+    url.pathname.startsWith('/git/branches/');
+
+  if (isBranchPath && !branches) {
+    sendJson(503, { error: 'git_unavailable' });
+    return;
+  }
+  if (!isBranchPath && !service) {
     sendJson(503, { error: 'git_unavailable' });
     return;
   }
@@ -1170,6 +1214,60 @@ async function handleGitRequest(
   try {
     const token = extractAuthToken(request);
     const jwt = await auth.verify(token);
+
+    if (isBranchPath && branches) {
+      const actor = (projectId: string) => ({ jwt, projectId, accessToken: token });
+      if (request.method === 'GET' && url.pathname === '/git/branches') {
+        const projectId = url.searchParams.get('projectId') ?? '';
+        const result = await branches.listBranches(actor(projectId));
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/git/current-branch') {
+        const projectId = url.searchParams.get('projectId') ?? '';
+        const result = await branches.getCurrentBranch(actor(projectId));
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/git/branches/create') {
+        const body = await readJsonBody(request);
+        const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+        const result = await branches.createBranch(actor(projectId), { name: body.name });
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/git/branches/switch') {
+        const body = await readJsonBody(request);
+        const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+        const result = await branches.switchBranch(actor(projectId), { name: body.name });
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/git/branches/rename') {
+        const body = await readJsonBody(request);
+        const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+        const result = await branches.renameBranch(actor(projectId), {
+          name: body.name,
+          newName: body.newName,
+        });
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/git/branches/delete') {
+        const body = await readJsonBody(request);
+        const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+        const result = await branches.deleteBranch(actor(projectId), { name: body.name });
+        sendJson(200, result as unknown as Record<string, unknown>);
+        return;
+      }
+      sendJson(404, { error: 'not_found' });
+      return;
+    }
+
+    if (!service) {
+      sendJson(503, { error: 'git_unavailable' });
+      return;
+    }
 
     if (request.method === 'GET' && url.pathname === '/git/connection') {
       const projectId = url.searchParams.get('projectId') ?? '';

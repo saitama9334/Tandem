@@ -47,6 +47,7 @@ interface FilesPanelProps {
   project: Project;
   user: User | null;
   onFilesChanged(files: ProjectFile[], folders: ProjectFolder[]): void;
+  onUnsavedChanges?(hasUnsaved: boolean): void;
 }
 
 type EntryDialog =
@@ -84,7 +85,7 @@ function formatTime(value: string | null): string {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
+export function FilesPanel({ project, user, onFilesChanged, onUnsavedChanges }: FilesPanelProps) {
   const canEdit = project.role !== 'viewer';
   const api = useWorkspaceFiles({
     projectId: project.id,
@@ -93,6 +94,10 @@ export function FilesPanel({ project, user, onFilesChanged }: FilesPanelProps) {
     canEdit,
     onFilesChanged,
   });
+
+  useEffect(() => {
+    onUnsavedChanges?.(api.hasUnsaved);
+  }, [api.hasUnsaved, onUnsavedChanges]);
 
   const [entryDialog, setEntryDialog] = useState<EntryDialog | null>(null);
   const [entryName, setEntryName] = useState('');

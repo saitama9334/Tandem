@@ -12,14 +12,20 @@ import {
   importsDirectory,
   isUuid,
   isValidBranchName,
-  isValidTandemFilePath,
   validateRemoteUrl,
 } from './paths.js';
+import {
+  DEFAULT_IMPORT_LIMITS,
+  readTreeFiles,
+  type ImportLimits,
+} from './treeFiles.js';
 import type {
   CommitRef,
   RemoteRepositoryPreview,
   RepositoryFileEntry,
 } from './types.js';
+
+export { DEFAULT_IMPORT_LIMITS, type ImportLimits } from './treeFiles.js';
 
 /**
  * Secure server-side Git import engine.
@@ -36,20 +42,6 @@ import type {
  * - File paths must match Tandem's workspace path rules.
  * - File count, file size, total size and branch count have hard limits.
  */
-
-export interface ImportLimits {
-  maxFiles: number;
-  maxFileBytes: number;
-  maxTotalBytes: number;
-  maxBranches: number;
-}
-
-export const DEFAULT_IMPORT_LIMITS: ImportLimits = {
-  maxFiles: 200,
-  maxFileBytes: 512 * 1024,
-  maxTotalBytes: 10 * 1024 * 1024,
-  maxBranches: 200,
-};
 
 export interface GitImportEngineOptions {
   root: string;
@@ -108,12 +100,6 @@ export function parseRemoteOwnerAndName(url: string): { owner: string | null; na
   const name = (parts[parts.length - 1] ?? 'repository').slice(0, 100);
   const owner = parts.length > 1 ? (parts[parts.length - 2] ?? '').slice(0, 100) || null : null;
   return { owner, name };
-}
-
-interface RawTreeEntry {
-  path: string;
-  sha: string;
-  size: number;
 }
 
 export class GitImportEngine {
@@ -228,67 +214,15 @@ export class GitImportEngine {
         commitCount = Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 0;
       }
 
-      const entries: RawTreeEntry[] = [];
+      let files: ImportedRepositoryFile[] = [];
       let totalBytes = 0;
       if (!isEmpty) {
-        const tree = await git(['ls-tree', '-r', '-l', '-z', defaultBranch], {
-          maxBuffer: 16 * 1024 * 1024,
-        });
-        for (const record of tree.stdout.split('\0')) {
-          if (record.length === 0) continue;
-          const tabIndex = record.indexOf('\t');
-          if (tabIndex < 0) continue;
-          const meta = record.slice(0, tabIndex).trim().split(/\s+/);
-          const entryPath = record.slice(tabIndex + 1);
-          const [mode, type, sha, rawSize] = meta;
-
-          if (mode === '120000') {
-            throw new GitInputError('Repositories with symbolic links cannot be imported.');
-          }
-          if (mode === '160000' || type === 'commit') {
-            throw new GitInputError('Repositories with submodules cannot be imported.');
-          }
-          if (type !== 'blob') {
-            throw new GitInputError('The repository contains an unsupported entry type.');
-          }
-          if (!isValidTandemFilePath(entryPath)) {
-            const shown = String(entryPath).slice(0, 80);
-            throw new GitInputError(`The repository contains a path Tandem cannot store: ${shown}`);
-          }
-          const size = Number.parseInt(rawSize ?? '', 10);
-          if (!Number.isFinite(size) || size < 0) {
-            throw new GitInputError('The repository contains an entry with an invalid size.');
-          }
-          if (size > this.limits.maxFileBytes) {
-            const shown = entryPath.slice(0, 80);
-            throw new GitInputError(`A file is larger than the 512 KB limit: ${shown}`);
-          }
-          totalBytes += size;
-          if (totalBytes > this.limits.maxTotalBytes) {
-            throw new GitInputError('The repository is too large to import (limit 10 MB).');
-          }
-          entries.push({ path: entryPath, sha, size });
-          if (entries.length > this.limits.maxFiles) {
-            throw new GitInputError(
-              `The repository has too many files to import (limit ${this.limits.maxFiles}).`,
-            );
-          }
-        }
+        const treeFiles = await readTreeFiles(git, defaultBranch, this.limits);
+        files = treeFiles.files;
+        totalBytes = treeFiles.totalBytes;
       }
 
-      const files: ImportedRepositoryFile[] = [];
-      for (const entry of entries) {
-        const blob = await git(['cat-file', 'blob', entry.sha], {
-          maxBuffer: this.limits.maxFileBytes * 2 + 65_536,
-        });
-        if (blob.stdout.includes('\0')) {
-          const shown = entry.path.slice(0, 80);
-          throw new GitInputError(`Binary files cannot be imported: ${shown}`);
-        }
-        files.push({ path: entry.path, size: entry.size, content: blob.stdout });
-      }
-
-      const fileEntries: RepositoryFileEntry[] = entries.map((entry) => ({
+      const fileEntries: RepositoryFileEntry[] = files.map((entry) => ({
         path: entry.path,
         size: entry.size,
       }));

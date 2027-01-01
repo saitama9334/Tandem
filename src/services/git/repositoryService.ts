@@ -1,5 +1,7 @@
 import type {
   AsyncResult,
+  BranchListResult,
+  BranchSwitchResult,
   InspectRepositoryPreview,
   RepositoryConnection,
   RepositoryImportResult,
@@ -24,6 +26,18 @@ export interface RepositoryService {
     remoteUrl: string,
     options?: { replaceStarterReadme?: boolean },
   ): Promise<AsyncResult<RepositoryImportResult>>;
+  listBranches(projectId: string): Promise<AsyncResult<BranchListResult>>;
+  getCurrentBranch(
+    projectId: string,
+  ): Promise<AsyncResult<{ currentBranch: string | null; defaultBranch: string }>>;
+  createBranch(projectId: string, name: string): Promise<AsyncResult<BranchListResult>>;
+  switchBranch(projectId: string, name: string): Promise<AsyncResult<BranchSwitchResult>>;
+  renameBranch(
+    projectId: string,
+    name: string,
+    newName: string,
+  ): Promise<AsyncResult<BranchListResult>>;
+  deleteBranch(projectId: string, name: string): Promise<AsyncResult<BranchListResult>>;
 }
 
 function serverBaseUrl(): string | null {
@@ -97,11 +111,23 @@ async function request<T>(
     const conflicts = Array.isArray(record.conflicts)
       ? record.conflicts.filter((value): value is string => typeof value === 'string')
       : undefined;
+    const conflictDetails = Array.isArray(record.conflictDetails)
+      ? record.conflictDetails
+          .filter(
+            (value): value is { path: string; reason: string } =>
+              typeof value === 'object' &&
+              value !== null &&
+              typeof (value as { path?: unknown }).path === 'string' &&
+              typeof (value as { reason?: unknown }).reason === 'string',
+          )
+          .map((value) => ({ path: value.path, reason: value.reason }))
+      : undefined;
     const error: ServiceError = {
       code: typeof record.code === 'string' ? record.code : 'request_failed',
       message: mapServerError(response.status, rawError),
     };
     if (conflicts && conflicts.length > 0) error.conflicts = conflicts;
+    if (conflictDetails && conflictDetails.length > 0) error.conflictDetails = conflictDetails;
     return { ok: false, error };
   }
 
@@ -138,6 +164,48 @@ export function createRepositoryService(): RepositoryService {
           remoteUrl,
           replaceStarterReadme: options?.replaceStarterReadme === true,
         },
+      });
+    },
+
+    async listBranches(projectId) {
+      return request<BranchListResult>(
+        `/git/branches?projectId=${encodeURIComponent(projectId)}`,
+        { method: 'GET' },
+      );
+    },
+
+    async getCurrentBranch(projectId) {
+      return request<{ currentBranch: string | null; defaultBranch: string }>(
+        `/git/current-branch?projectId=${encodeURIComponent(projectId)}`,
+        { method: 'GET' },
+      );
+    },
+
+    async createBranch(projectId, name) {
+      return request<BranchListResult>('/git/branches/create', {
+        method: 'POST',
+        body: { projectId, name },
+      });
+    },
+
+    async switchBranch(projectId, name) {
+      return request<BranchSwitchResult>('/git/branches/switch', {
+        method: 'POST',
+        body: { projectId, name },
+      });
+    },
+
+    async renameBranch(projectId, name, newName) {
+      return request<BranchListResult>('/git/branches/rename', {
+        method: 'POST',
+        body: { projectId, name, newName },
+      });
+    },
+
+    async deleteBranch(projectId, name) {
+      return request<BranchListResult>('/git/branches/delete', {
+        method: 'POST',
+        body: { projectId, name },
       });
     },
   };

@@ -22,7 +22,7 @@ export function isUuid(value: unknown): value is string {
 export function isValidBranchName(name: unknown): name is string {
   if (typeof name !== 'string') return false;
   if (name.length === 0 || name.length > 200) return false;
-  if (name === '@') return false;
+  if (name === '@' || name.toUpperCase() === 'HEAD') return false;
   if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/')) return false;
   if (name.endsWith('.') || name.endsWith('.lock')) return false;
   if (name.includes('..') || name.includes('@{') || name.includes('//')) return false;
