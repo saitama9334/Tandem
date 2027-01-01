@@ -12,6 +12,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { cn } from '@/lib/cn';
 import { hasErrors, validateProject, type FieldErrors } from '@/lib/validation';
 import { FilesPanel } from './FilesPanel';
+import { ExecutionPanel } from './ExecutionPanel';
 import { VersionHistoryPanel } from './VersionHistoryPanel';
 import { ContributionsPanel } from './ContributionsPanel';
 import { RepositoryConnectionModal } from './RepositoryConnectionModal';
@@ -25,7 +26,7 @@ const tabs: Array<{ id: TabId; label: string; planned?: boolean }> = [
   { id: 'tasks', label: 'Tasks' },
   { id: 'activity', label: 'Activity' },
   { id: 'history', label: 'History' },
-  { id: 'preview', label: 'Preview', planned: true },
+  { id: 'preview', label: 'Preview' },
   { id: 'review', label: 'Review' },
 ];
 
@@ -311,7 +312,11 @@ export function WorkspacePage() {
 
         {tab === 'review' && <ContributionsPanel project={project} canEdit={project.role !== 'viewer'} currentUserId={user?.id ?? null} />}
 
-        {tab !== 'files' && tab !== 'tasks' && tab !== 'activity' && tab !== 'history' && planned && PlannedIcon && (
+        {tab === 'preview' && (
+          <ExecutionPanel project={project} files={project.files.map((f) => ({ path: f.path, content: f.content }))} />
+        )}
+
+        {tab !== 'files' && tab !== 'tasks' && tab !== 'activity' && tab !== 'history' && tab !== 'preview' && planned && PlannedIcon && (
           <EmptyState
             icon={<PlannedIcon size={20} />}
             title={planned.title}

@@ -9,6 +9,7 @@ import { createSupabaseVersionService } from './projects/versionService';
 import { createSupabaseFileService } from './files/fileService';
 import { createSupabaseContributionService } from './projects/contributionService';
 import { createRepositoryService } from './git/repositoryService';
+import { executionService as executionServiceImpl } from './execution/executionService';
 
 /** Service registry. Swap adapters here when the backend changes. */
 export const projectService = createSupabaseProjectService();
@@ -22,6 +23,7 @@ export const versionService = createSupabaseVersionService();
 export const fileService = createSupabaseFileService();
 export const contributionService = createSupabaseContributionService();
 export const repositoryService = createRepositoryService();
+export const executionService = executionServiceImpl;
 
 export type { ProjectService, CreateProjectInput } from './projects/projectService';
 export type { ProjectMembersService } from './projects/membersService';

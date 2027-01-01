@@ -17,6 +17,10 @@ import { GitWorkflowService } from './git/workflow.js';
 import { GitPushService } from './git/push.js';
 import { GitHubAccountStore } from './git/githubAccountStore.js';
 import { GitHubIntegrationService } from './git/githubService.js';
+import { createSandboxProviderFromEnv } from './execution/sandbox.js';
+import { ExecutionService } from './execution/executionService.js';
+import { TerminalService } from './execution/terminalService.js';
+import { PreviewService } from './execution/previewService.js';
 
 /**
  * Production wiring for the collaboration server.
@@ -277,6 +281,11 @@ export async function createCollaborationServer(
     fetchImpl: options.fetchImpl,
   });
 
+  const sandbox = createSandboxProviderFromEnv();
+  const execution = new ExecutionService(sandbox);
+  const terminal = new TerminalService(sandbox);
+  const preview = new PreviewService(sandbox);
+
   return startLocalServer({
     host: config.host,
     port: config.port,
@@ -290,6 +299,9 @@ export async function createCollaborationServer(
     gitWorkflow,
     gitPush,
     github,
+    execution,
+    terminal,
+    preview,
   });
 }
 

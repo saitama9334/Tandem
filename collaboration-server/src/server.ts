@@ -167,6 +167,12 @@ export interface LocalServerOptions {
   gitPush?: GitPushService | null;
   /** Optional GitHub integration service. */
   github?: GitHubIntegrationService | null;
+  /** Optional execution service. */
+  execution?: import('./execution/executionService.js').ExecutionService | null;
+  /** Optional terminal service. */
+  terminal?: import('./execution/terminalService.js').TerminalService | null;
+  /** Optional preview service. */
+  preview?: import('./execution/previewService.js').PreviewService | null;
 }
 
 export interface StartedLocalServer {
@@ -214,6 +220,9 @@ export async function startLocalServer(
   const gitWorkflow = options.gitWorkflow ?? null;
   const gitPush = options.gitPush ?? null;
   const github = options.github ?? null;
+  const execution = options.execution ?? null;
+  const terminal = options.terminal ?? null;
+  const preview = options.preview ?? null;
 
   // Fail closed: never run collaboration without authentication and
   // authorization configured.
@@ -255,6 +264,27 @@ export async function startLocalServer(
 
     if (url.pathname.startsWith('/github/')) {
       await handleGitHubRequest(request, response, url, auth, authorization, github, repoConnections);
+      return;
+    }
+
+    if (
+      url.pathname.startsWith('/execution/') ||
+      url.pathname.startsWith('/terminal/') ||
+      url.pathname.startsWith('/preview/')
+    ) {
+      if (!execution || !terminal || !preview) {
+        response.writeHead(503, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: 'execution_unavailable' }));
+        return;
+      }
+      const { handleExecutionRequest } = await import('./execution/executionRoutes.js');
+      await handleExecutionRequest(request, response, url, {
+        execution,
+        terminal,
+        preview,
+        authorization,
+        auth,
+      });
       return;
     }
 
