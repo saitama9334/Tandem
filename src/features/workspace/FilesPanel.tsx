@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CheckSquare,
+  Code2,
   FileText,
   PencilLine,
   Play,
@@ -10,6 +11,7 @@ import {
   Sparkles,
   SquareTerminal,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import type { MembershipRole, Project, ProjectFile, ProjectFolder, User } from '@/types/models';
@@ -113,6 +115,7 @@ export function FilesPanel({ project, user, onFilesChanged, onUnsavedChanges }: 
   const [closeBusy, setCloseBusy] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
 
+  const [mobilePane, setMobilePane] = useState<'files' | 'code' | 'tools'>('files');
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -456,13 +459,49 @@ export function FilesPanel({ project, user, onFilesChanged, onUnsavedChanges }: 
         : '';
 
   return (
-    <div className="ws__files">
+    <div className={cn('ws__files', `ws__pane-${mobilePane}`)}>
+      <div className="ws__mobile-pane" role="tablist" aria-label="Workspace view">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === 'files'}
+          className={cn('ws__mobile-pane-btn', mobilePane === 'files' && 'is-active')}
+          onClick={() => setMobilePane('files')}
+        >
+          <FileText size={15} aria-hidden="true" />
+          Files
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === 'code'}
+          className={cn('ws__mobile-pane-btn', mobilePane === 'code' && 'is-active')}
+          onClick={() => setMobilePane('code')}
+        >
+          <Code2 size={15} aria-hidden="true" />
+          Code
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === 'tools'}
+          className={cn('ws__mobile-pane-btn', mobilePane === 'tools' && 'is-active')}
+          onClick={() => setMobilePane('tools')}
+        >
+          <Wrench size={15} aria-hidden="true" />
+          Tools
+        </button>
+      </div>
+
       <div className="ws__tree">
         <FileTree
           tree={api.tree}
           activeFileId={api.activeId}
           canEdit={canEdit}
-          onOpen={api.openFile}
+          onOpen={(fileId) => {
+            api.openFile(fileId);
+            setMobilePane('code');
+          }}
           onNewFile={(folder) => openEntryDialog({ mode: 'new-file', folder })}
           onNewFolder={(folder) => openEntryDialog({ mode: 'new-folder', folder })}
           onRename={(target) => openEntryDialog({ mode: 'rename', target })}
@@ -722,7 +761,7 @@ export function FilesPanel({ project, user, onFilesChanged, onUnsavedChanges }: 
             <EmptyState
               compact
               icon={<FileText size={18} />}
-              title={api.files.length === 0 ? 'This project has no files yet' : 'No file open'}
+              title={api.files.length === 0 ? 'Your workspace is ready.' : 'No file open'}
               description={
                 canEdit
                   ? api.files.length === 0

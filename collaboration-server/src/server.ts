@@ -237,6 +237,26 @@ export async function startLocalServer(
 
   const handleHttpRequest = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? '/', 'http://localhost');
+
+    // Allow browser clients on another origin (the Vite dev server or a
+    // deployed frontend) to call the collaboration HTTP endpoints. The server
+    // authenticates every request with a bearer token, so reflecting the
+    // request origin is safe here.
+    const origin = request.headers.origin;
+    if (typeof origin === 'string' && origin.length > 0) {
+      response.setHeader('Access-Control-Allow-Origin', origin);
+      response.setHeader('Vary', 'Origin');
+    }
+    response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    response.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    response.setHeader('Access-Control-Max-Age', '86400');
+
+    if (request.method === 'OPTIONS') {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+
     if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
       response.writeHead(200, { 'Content-Type': 'text/plain' });
       response.end('okay');

@@ -64,6 +64,19 @@ export function mapDataError(error: { code?: string; message?: string } | null, 
   if (code === '42501' || message.includes('row-level security')) {
     return { code: 'not_allowed', message: 'You do not have access to this. Ask the project owner for access.' };
   }
+  if (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    message.includes('does not exist') ||
+    message.includes('relation') ||
+    message.includes('schema cache') ||
+    message.includes('could not find the table')
+  ) {
+    return {
+      code: 'not_configured',
+      message: 'The database is missing required tables. Apply supabase/schema.sql to your Supabase project and try again.',
+    };
+  }
   if (code === '23505') {
     return { code: 'conflict', message: 'That value is already in use.' };
   }

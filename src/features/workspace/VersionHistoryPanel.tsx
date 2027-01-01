@@ -168,7 +168,7 @@ export function VersionHistoryPanel({ project, canEdit }: VersionHistoryPanelPro
         <EmptyState
           compact
           icon={<History size={18} />}
-          title="No versions yet"
+          title="Your project history starts here."
           description="Automatic checkpoints and named versions will appear here as the project changes."
         />
       ) : (

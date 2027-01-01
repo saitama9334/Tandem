@@ -5,7 +5,7 @@ import type {
   RepositoryImportResult,
 } from '@/types/models';
 import { repositoryService } from '@/services';
-import { Alert, Button, Input, Modal, Skeleton } from '@/components/ui';
+import { Alert, Button, EmptyState, Input, Modal, Skeleton } from '@/components/ui';
 import { formatDate } from '@/lib/format';
 import { RepositoryBranchesPanel } from './RepositoryBranchesPanel';
 import { RepositoryWorkflowPanel } from './RepositoryWorkflowPanel';
@@ -207,6 +207,11 @@ export function RepositoryConnectionModal({
 
       {!loading && !loadError && !result && !connection && (
         <div className="prj-form">
+          <EmptyState
+            compact
+            title="No repository connected."
+            description="Connect a repository to manage branches and changes."
+          />
           {!canManage ? (
             <Alert tone="info" title="Owner or admin required">
               Only the project owner or an admin can connect a Git repository to this project.
