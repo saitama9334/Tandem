@@ -417,6 +417,66 @@ export class GitRepositoryStore {
     });
   }
 
+  /**
+   * Adopt a validated bare repository cloned into the storage root.
+   *
+   * The staging directory is moved into the project's final repository path
+   * atomically within the same storage root. The operation rejects when a
+   * repository already exists for the project.
+   */
+  async adoptClonedRepository(
+    projectId: string,
+    stagingDirectory: string,
+    input: { name?: string; defaultBranch?: string; provider?: string } = {},
+  ): Promise<RepositoryMetadata> {
+    const id = this.requireProjectId(projectId);
+    return this.mutexFor(id).run(async () => {
+      await this.ensureRoot();
+      const directory = repositoryDirectory(this.root, id);
+      const metaPath = metadataFile(this.root, id);
+      if ((await pathExists(directory)) || (await pathExists(metaPath))) {
+        throw new RepositoryExistsError('A repository already exists for this project');
+      }
+
+      const name = normalizeName(input.name, id);
+      const branch = input.defaultBranch ?? this.defaultBranch;
+      if (!isValidBranchName(branch)) {
+        throw new GitInputError('Invalid default branch name');
+      }
+      const provider =
+        typeof input.provider === 'string' && input.provider.trim() !== ''
+          ? input.provider.trim()
+          : 'local';
+
+      const staging = assertInsideRoot(this.root, path.resolve(stagingDirectory));
+      const stat = await fs.stat(staging).catch(() => null);
+      if (!stat || !stat.isDirectory()) {
+        throw new InvalidRepositoryError('Import staging repository is missing');
+      }
+      const { stdout } = await this.git(['rev-parse', '--is-bare-repository'], staging);
+      if (stdout.trim() !== 'true') {
+        throw new InvalidRepositoryError('Import staging path is not a bare Git repository');
+      }
+
+      await fs.rename(staging, directory);
+      const metadata: RepositoryMetadata = {
+        identity: { projectId: id, repositoryId: randomUUID() },
+        name,
+        provider,
+        defaultBranch: branch,
+        createdAt: new Date().toISOString(),
+      };
+      try {
+        await fs.writeFile(metaPath, JSON.stringify(metadata, null, 2), 'utf8');
+      } catch (error) {
+        await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined);
+        await fs.rm(metaPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
+      return metadata;
+    });
+  }
+
   private async openRepository(projectId: string): Promise<OpenedRepository> {
     const directory = repositoryDirectory(this.root, projectId);
     const metaPath = metadataFile(this.root, projectId);

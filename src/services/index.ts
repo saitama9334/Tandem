@@ -8,6 +8,7 @@ import { createSupabaseTaskService } from './tasks/taskService';
 import { createSupabaseVersionService } from './projects/versionService';
 import { createSupabaseFileService } from './files/fileService';
 import { createSupabaseContributionService } from './projects/contributionService';
+import { createRepositoryService } from './git/repositoryService';
 
 /** Service registry. Swap adapters here when the backend changes. */
 export const projectService = createSupabaseProjectService();
@@ -20,6 +21,7 @@ export const taskService = createSupabaseTaskService();
 export const versionService = createSupabaseVersionService();
 export const fileService = createSupabaseFileService();
 export const contributionService = createSupabaseContributionService();
+export const repositoryService = createRepositoryService();
 
 export type { ProjectService, CreateProjectInput } from './projects/projectService';
 export type { ProjectMembersService } from './projects/membersService';
@@ -30,6 +32,7 @@ export type { TeamService, TeamInput, CreatedInvitation } from './teams/teamServ
 export type { TaskService, TaskInput } from './tasks/taskService';
 export type { VersionService } from './projects/versionService';
 export type { ContributionService } from './projects/contributionService';
+export type { RepositoryService } from './git/repositoryService';
 export type {
   FileService,
   FileChangeResult,

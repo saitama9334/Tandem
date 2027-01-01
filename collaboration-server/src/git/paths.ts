@@ -126,3 +126,45 @@ export function metadataFile(root: string, projectId: string): string {
   }
   return assertInsideRoot(root, path.resolve(root, `${projectId}.meta.json`));
 }
+
+/**
+ * Sidecar connection file for a project's Git connection.
+ */
+export function connectionFile(root: string, projectId: string): string {
+  if (!isUuid(projectId)) {
+    throw new GitInputError('Invalid project id');
+  }
+  return assertInsideRoot(root, path.resolve(root, `${projectId}.connection.json`));
+}
+
+/**
+ * Temporary staging directory for one import inside the storage root.
+ */
+export function importsDirectory(root: string, importId: string): string {
+  if (!isUuid(importId)) {
+    throw new GitInputError('Invalid import id');
+  }
+  return assertInsideRoot(root, path.resolve(root, '.imports', importId));
+}
+
+const TANDEM_PATH_SEGMENT = /^[A-Za-z0-9_@+.-]+$/;
+
+/**
+ * Validate a file path with the same rules as Tandems workspace files
+ * (src/lib/files.ts and is_valid_file_path in schema.sql).
+ */
+export function isValidTandemFilePath(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (value.length < 1 || value.length > 255) return false;
+  if (value.includes('\\')) return false;
+  if (value.startsWith('/') || value.endsWith('/')) return false;
+  if (value !== value.trim()) return false;
+  const segments = value.split('/');
+  if (segments.length > 20) return false;
+  for (const segment of segments) {
+    if (segment.length < 1 || segment.length > 64) return false;
+    if (segment === '.' || segment === '..') return false;
+    if (!TANDEM_PATH_SEGMENT.test(segment)) return false;
+  }
+  return true;
+}

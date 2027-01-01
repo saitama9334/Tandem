@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Eye, FolderOpen, PencilLine, UsersRound, Users } from 'lucide-react';
+import { ArrowLeft, Eye, FolderOpen, GitBranch, PencilLine, UsersRound, Users } from 'lucide-react';
 import type { MembershipRole, Project, Team } from '@/types/models';
 import { projectService, teamService } from '@/services';
 import { useAuth } from '@/features/auth/AuthProvider';
@@ -14,6 +14,7 @@ import { hasErrors, validateProject, type FieldErrors } from '@/lib/validation';
 import { FilesPanel } from './FilesPanel';
 import { VersionHistoryPanel } from './VersionHistoryPanel';
 import { ContributionsPanel } from './ContributionsPanel';
+import { RepositoryConnectionModal } from './RepositoryConnectionModal';
 import { MemberManagementModal } from './MemberManagementModal';
 import { TasksPanel } from './TasksPanel';
 
@@ -57,6 +58,8 @@ export function WorkspacePage() {
   const [tab, setTab] = useState<TabId>('files');
 
   const [membersOpen, setMembersOpen] = useState(false);
+  const [repositoryOpen, setRepositoryOpen] = useState(false);
+  const [filesRefreshKey, setFilesRefreshKey] = useState(0);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState('');
@@ -191,6 +194,15 @@ export function WorkspacePage() {
     setTeamOpen(false);
   }
 
+  async function handleRepositoryConnected() {
+    if (!project) return;
+    const result = await projectService.get(project.id);
+    if (result.ok && result.data) {
+      setProject(result.data);
+      setFilesRefreshKey((key) => key + 1);
+    }
+  }
+
   const canManage = project.role === 'owner' || project.role === 'admin';
   const isProjectOwner = project.role === 'owner';
   const planned = tab === 'files' || tab === 'tasks' || tab === 'activity' || tab === 'history' || tab === 'review' ? null : plannedPanels[tab as 'preview'];
@@ -216,6 +228,13 @@ export function WorkspacePage() {
               )}
               {canManage && (
                 <>
+                  <Button
+                    variant="secondary"
+                    iconLeft={<GitBranch size={15} aria-hidden="true" />}
+                    onClick={() => setRepositoryOpen(true)}
+                  >
+                    Repository
+                  </Button>
                   <Button
                     variant="secondary"
                     iconLeft={<Users size={15} aria-hidden="true" />}
@@ -275,7 +294,7 @@ export function WorkspacePage() {
         {/* The files panel stays mounted so open tabs and unsaved edits survive a tab switch. */}
         <div hidden={tab !== 'files'}>
           <FilesPanel
-            key={project.id}
+            key={`${project.id}:${filesRefreshKey}`}
             project={project}
             user={user}
             onFilesChanged={(files, folders) =>
@@ -434,6 +453,14 @@ export function WorkspacePage() {
         myRole={project.role}
         onClose={() => setMembersOpen(false)}
         onChanged={() => setReloadKey((key) => key + 1)}
+      />
+
+      <RepositoryConnectionModal
+        open={repositoryOpen}
+        projectId={project.id}
+        canManage={canManage}
+        onClose={() => setRepositoryOpen(false)}
+        onConnected={() => void handleRepositoryConnected()}
       />
     </div>
   );

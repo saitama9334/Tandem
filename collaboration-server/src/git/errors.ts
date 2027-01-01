@@ -54,6 +54,25 @@ export class InvalidRepositoryError extends GitError {
   }
 }
 
+/** The repository conflicts with existing project content. */
+export class RepositoryConflictError extends GitError {
+  constructor(
+    message: string,
+    readonly conflicts: string[],
+  ) {
+    super(message, 'conflict');
+    this.name = 'RepositoryConflictError';
+  }
+}
+
+/** The import process failed safely and was cleaned up. */
+export class RepositoryImportError extends GitError {
+  constructor(message: string) {
+    super(message, 'import_failed');
+    this.name = 'RepositoryImportError';
+  }
+}
+
 /** A Git command failed. Arguments are never passed through a shell. */
 export class GitCommandError extends GitError {
   constructor(

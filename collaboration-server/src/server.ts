@@ -17,6 +17,17 @@ import {
 } from './persistence.js';
 import type { CheckpointEngine } from './checkpoints.js';
 import {
+  RepositoryConnectionService,
+  GitAuthorizationError,
+  GitError,
+  GitInputError,
+  InvalidRepositoryError,
+  RepositoryConflictError,
+  RepositoryExistsError,
+  RepositoryImportError,
+  RepositoryNotFoundError,
+} from './git/index.js';
+import {
   AuthorizationService,
   type AuthorizationResult,
   type CollaborationRole,
@@ -126,6 +137,8 @@ export interface LocalServerOptions {
   persistence?: DocumentPersistence | null;
   /** Optional automatic checkpoint engine. */
   checkpointEngine?: CheckpointEngine | null;
+  /** Optional repository connection service for Git import endpoints. */
+  repoConnections?: RepositoryConnectionService | null;
 }
 
 export interface StartedLocalServer {
@@ -168,6 +181,7 @@ export async function startLocalServer(
   const revalidationIntervalMs = options.revalidationIntervalMs ?? 0;
   const persistence = options.persistence ?? null;
   const checkpointEngine = options.checkpointEngine ?? null;
+  const repoConnections = options.repoConnections ?? null;
 
   // Fail closed: never run collaboration without authentication and
   // authorization configured.
@@ -190,6 +204,11 @@ export async function startLocalServer(
 
     if (request.method === 'POST' && url.pathname === '/invalidate-document') {
       await handleInvalidateDocument(request, response);
+      return;
+    }
+
+    if (url.pathname.startsWith('/git/')) {
+      await handleGitRequest(request, response, url, auth, repoConnections);
       return;
     }
 
@@ -1074,3 +1093,124 @@ function send(conn: WS, m: Uint8Array): void {
 export const PORT_ENV = 'PORT';
 export const HOST_ENV = 'HOST';
 export const DEFAULT_PORT = number.parseInt('1234', 10);
+
+async function readJsonBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new GitInputError('Invalid request body');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new GitInputError('Invalid request body');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function mapGitError(error: unknown): { status: number; body: Record<string, unknown> } {
+  if (error instanceof AuthVerificationError) {
+    return { status: 401, body: { error: 'unauthorized' } };
+  }
+  if (error instanceof AuthAuthorizationError) {
+    return { status: 403, body: { error: 'forbidden' } };
+  }
+  if (error instanceof RepositoryConflictError) {
+    return {
+      status: 409,
+      body: { error: error.message, code: error.code, conflicts: error.conflicts },
+    };
+  }
+  if (error instanceof RepositoryExistsError) {
+    return { status: 409, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof GitAuthorizationError) {
+    return { status: 403, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof RepositoryNotFoundError) {
+    return { status: 404, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof InvalidRepositoryError) {
+    return { status: 422, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof RepositoryImportError) {
+    return { status: 422, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof GitInputError) {
+    return { status: 400, body: { error: error.message, code: error.code } };
+  }
+  if (error instanceof GitError) {
+    return { status: 400, body: { error: error.message, code: error.code } };
+  }
+  return { status: 500, body: { error: 'git_request_failed' } };
+}
+
+async function handleGitRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  auth: Auth,
+  service: RepositoryConnectionService | null,
+): Promise<void> {
+  const sendJson = (status: number, body: Record<string, unknown>): void => {
+    response.writeHead(status, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(body));
+  };
+
+  if (!service) {
+    sendJson(503, { error: 'git_unavailable' });
+    return;
+  }
+
+  try {
+    const token = extractAuthToken(request);
+    const jwt = await auth.verify(token);
+
+    if (request.method === 'GET' && url.pathname === '/git/connection') {
+      const projectId = url.searchParams.get('projectId') ?? '';
+      const connection = await service.getConnection({ jwt, projectId, accessToken: token });
+      sendJson(200, { connection });
+      return;
+    }
+
+    if (
+      request.method === 'POST' &&
+      (url.pathname === '/git/inspect-repository' ||
+        url.pathname === '/git/import-repository')
+    ) {
+      const body = await readJsonBody(request);
+      const remoteUrl = typeof body.remoteUrl === 'string' ? body.remoteUrl : '';
+
+      if (url.pathname === '/git/inspect-repository') {
+        const projectId =
+          typeof body.projectId === 'string' && body.projectId.length > 0
+            ? body.projectId
+            : undefined;
+        const preview = await service.inspectRemote(jwt, token, remoteUrl, projectId);
+        sendJson(200, preview as unknown as Record<string, unknown>);
+        return;
+      }
+
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      const result = await service.importRepository(
+        { jwt, projectId, accessToken: token },
+        {
+          remoteUrl,
+          replaceStarterReadme: body.replaceStarterReadme === true,
+        },
+      );
+      sendJson(200, result as unknown as Record<string, unknown>);
+      return;
+    }
+
+    sendJson(404, { error: 'not_found' });
+  } catch (error) {
+    const mapped = mapGitError(error);
+    sendJson(mapped.status, mapped.body);
+  }
+}

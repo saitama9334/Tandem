@@ -4,6 +4,13 @@ import { SupabaseAuthorizationDataSource } from './supabase-data.js';
 import { startLocalServer, type StartedLocalServer } from './server.js';
 import { configurePersistence } from './persistence.js';
 import { CheckpointEngine, SupabaseCheckpointDataSource } from './checkpoints.js';
+import { loadGitConfigFromEnv } from './git/config.js';
+import { GitRepositoryStore } from './git/repositoryStore.js';
+import { GitConnectionStore } from './git/connections.js';
+import { GitImportEngine } from './git/importEngine.js';
+import { SupabaseWorkspaceGateway } from './git/workspaceGateway.js';
+import { RepositoryConnectionService } from './git/connectionService.js';
+import { RepositoryAuthorization } from './git/service.js';
 
 /**
  * Production wiring for the collaboration server.
@@ -38,6 +45,10 @@ export interface CollaborationServerConfig {
   checkpointSignificantChanges: number;
   checkpointSignificantBytes: number;
   checkpointDebounceMs: number;
+  gitRepositoryRoot?: string;
+  gitDefaultBranch?: string;
+  gitCommandTimeoutMs?: number;
+  gitImportTimeoutMs?: number;
 }
 
 export interface CollaborationServerEnvOptions {
@@ -109,6 +120,15 @@ export function loadConfigFromEnv(
     'COLLABORATION_CHECKPOINT_DEBOUNCE_MS',
   );
 
+  const gitConfig = loadGitConfigFromEnv(env);
+  const gitImportTimeoutMs = parseInteger(
+    env.GIT_IMPORT_TIMEOUT_MS,
+    Math.max(gitConfig.commandTimeoutMs, 60_000),
+    1000,
+    600_000,
+    'GIT_IMPORT_TIMEOUT_MS',
+  );
+
   if (!supabaseUrl) {
     throw new Error('SUPABASE_URL is required for JWT verification');
   }
@@ -134,6 +154,10 @@ export function loadConfigFromEnv(
     checkpointSignificantChanges,
     checkpointSignificantBytes,
     checkpointDebounceMs,
+    gitRepositoryRoot: gitConfig.repositoryRoot,
+    gitDefaultBranch: gitConfig.defaultBranch,
+    gitCommandTimeoutMs: gitConfig.commandTimeoutMs,
+    gitImportTimeoutMs,
   };
 }
 
@@ -187,6 +211,32 @@ export async function createCollaborationServer(
     verifyFile: dataSource.verifyFile,
   });
 
+  const gitDefaults = loadGitConfigFromEnv();
+  const gitCommandTimeoutMs = config.gitCommandTimeoutMs ?? gitDefaults.commandTimeoutMs;
+  const gitStore = new GitRepositoryStore({
+    repositoryRoot: config.gitRepositoryRoot ?? gitDefaults.repositoryRoot,
+    defaultBranch: config.gitDefaultBranch ?? gitDefaults.defaultBranch,
+    commandTimeoutMs: gitCommandTimeoutMs,
+  });
+  const gitConnections = new GitConnectionStore(gitStore.root);
+  const gitImportEngine = new GitImportEngine({
+    root: gitStore.root,
+    timeoutMs: config.gitImportTimeoutMs ?? Math.max(gitCommandTimeoutMs, 60_000),
+  });
+  const gitWorkspace = new SupabaseWorkspaceGateway({
+    supabaseUrl: config.supabaseUrl,
+    supabaseAnonKey: config.supabaseAnonKey,
+    supabaseServiceRoleKey: config.supabaseServiceRoleKey,
+    fetchImpl: options.fetchImpl,
+  });
+  const repoConnections = new RepositoryConnectionService({
+    store: gitStore,
+    connections: gitConnections,
+    access: new RepositoryAuthorization(authorization),
+    engine: gitImportEngine,
+    workspace: gitWorkspace,
+  });
+
   return startLocalServer({
     host: config.host,
     port: config.port,
@@ -195,6 +245,7 @@ export async function createCollaborationServer(
     revalidationIntervalMs: config.revalidationIntervalMs,
     persistence,
     checkpointEngine,
+    repoConnections,
   });
 }
 

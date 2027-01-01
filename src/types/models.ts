@@ -208,6 +208,8 @@ export type AsyncResult<T> =
 export interface ServiceError {
   code: string;
   message: string;
+  /** Set when a repository import conflicts with existing project files. */
+  conflicts?: string[];
 }
 
 export type ProjectActivityEventType =
@@ -355,5 +357,73 @@ export interface ContributionComment {
   createdAt: string;
   resolvedAt: string | null;
   resolvedById: string | null;
+}
+
+export interface RemoteRepositoryFileEntry {
+  path: string;
+  size: number;
+}
+
+export interface RemoteRepositoryPreview {
+  remoteUrl: string;
+  owner: string | null;
+  name: string;
+  defaultBranch: string;
+  isEmpty: boolean;
+  branches: string[];
+  commitCount: number;
+  latestCommit: {
+    sha: string;
+    subject: string;
+    authorName: string;
+    authorEmail: string;
+    committedAt: string;
+  } | null;
+  fileCount: number;
+  totalBytes: number;
+  files: RemoteRepositoryFileEntry[];
+}
+
+export interface InspectRepositoryPreview extends RemoteRepositoryPreview {
+  conflicts: string[];
+  starterReadmeWillBeReplaced: boolean;
+}
+
+export type RepositoryConnectionStatus = 'connected' | 'syncing' | 'error' | 'disconnected';
+
+export interface RepositoryConnection {
+  repositoryId: string;
+  projectId: string;
+  provider: string;
+  remoteUrl: string;
+  owner: string | null;
+  name: string;
+  defaultBranch: string;
+  status: RepositoryConnectionStatus;
+  lastSyncedAt: string | null;
+  lastSyncCommit: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  providerMetadata: Record<string, unknown>;
+}
+
+export interface RepositoryImportResult {
+  connection: RepositoryConnection;
+  repository: {
+    identity: { projectId: string; repositoryId: string };
+    name: string;
+    provider: string;
+    defaultBranch: string;
+    createdAt: string;
+  };
+  importedFiles: number;
+  branches: string[];
+  defaultBranch: string;
+  isEmpty: boolean;
+  commitCount: number;
+  initialVersionId: string | null;
+  warnings: string[];
+  replacedStarterReadme: boolean;
 }
 

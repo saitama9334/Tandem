@@ -68,3 +68,50 @@ export interface AddRemoteInput {
   readonly name: string;
   readonly url: string;
 }
+
+export type ConnectionStatus = 'connected' | 'syncing' | 'error' | 'disconnected';
+
+/**
+ * A project's connection to an external Git repository.
+ *
+ * Remote and provider details live here and stay separate from the
+ * provider-independent repository metadata in RepositoryMetadata.
+ */
+export interface RepositoryConnection {
+  readonly repositoryId: string;
+  readonly projectId: string;
+  /** Provider type. `git` is provider-neutral until a provider subphase adds more. */
+  readonly provider: string;
+  readonly remoteUrl: string;
+  readonly owner: string | null;
+  readonly name: string;
+  readonly defaultBranch: string;
+  readonly status: ConnectionStatus;
+  readonly lastSyncedAt: string | null;
+  readonly lastSyncCommit: string | null;
+  readonly createdBy: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  /** Provider-specific data, kept separate from core Git repository info. */
+  readonly providerMetadata: Record<string, unknown>;
+}
+
+export interface RepositoryFileEntry {
+  readonly path: string;
+  readonly size: number;
+}
+
+/** Safe preview of a remote repository before import. */
+export interface RemoteRepositoryPreview {
+  readonly remoteUrl: string;
+  readonly owner: string | null;
+  readonly name: string;
+  readonly defaultBranch: string;
+  readonly isEmpty: boolean;
+  readonly branches: string[];
+  readonly commitCount: number;
+  readonly latestCommit: CommitRef | null;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+  readonly files: RepositoryFileEntry[];
+}

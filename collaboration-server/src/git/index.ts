@@ -6,3 +6,7 @@ export * from './provider.js';
 export * from './config.js';
 export * from './repositoryStore.js';
 export * from './service.js';
+export * from './connections.js';
+export * from './importEngine.js';
+export * from './workspaceGateway.js';
+export * from './connectionService.js';

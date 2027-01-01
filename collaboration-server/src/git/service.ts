@@ -53,6 +53,14 @@ export class RepositoryAuthorization {
     return role;
   }
 
+  async requireManage(actor: GitActor): Promise<CollaborationRole> {
+    const role = await this.requireRead(actor);
+    if (role !== 'owner' && role !== 'admin') {
+      throw new GitAuthorizationError('Only the project owner or an admin can manage this repository');
+    }
+    return role;
+  }
+
   async requireOwner(actor: GitActor): Promise<CollaborationRole> {
     const role = await this.requireRead(actor);
     if (role !== 'owner') {

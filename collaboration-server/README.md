@@ -152,9 +152,47 @@ Environment variables:
 | `GIT_DEFAULT_BRANCH` | no | `main` | Default branch for new repositories |
 | `GIT_COMMAND_TIMEOUT_MS` | no | `30000` | Git command timeout in milliseconds |
 
-This phase does not add GitHub OAuth, repository import, branch/commit UI,
-push/pull, pull requests, or HTTP routes for Git. Those belong to later
-subphases.
+### Phase 12.2: repository connection and import
+
+The server now exposes three authenticated Git endpoints:
+
+- `POST /git/inspect-repository` — clones a remote into isolated staging,
+  validates it, and returns a preview. When `projectId` is supplied it also
+  checks project membership and reports path conflicts.
+- `POST /git/import-repository` — imports a validated remote into a project.
+  Requires project owner or admin. Never overwrites existing project files;
+  the only replacement allowed is an explicitly confirmed starter `README.md`
+  in a brand-new project.
+- `GET /git/connection?projectId=<uuid>` — returns the project's connection
+  metadata for members.
+
+Connection metadata is stored next to the bare repository in
+`<projectId>.connection.json`. No database table was added.
+
+The import engine (`src/git/importEngine.ts`) clones into
+`<root>/.imports/<uuid>`, disables Git hooks with `core.hooksPath`, rejects
+submodules and symbolic links, validates every path with Tandem workspace
+rules, enforces file count/size/total limits, and cleans staging on failure.
+
+Workspace files are written through the existing `create_file` and
+`delete_file` database functions using the signed-in user's access token, so
+existing permissions, path rules and file limits still apply. An initial named
+version is created through `create_project_named_version` when the server has
+`SUPABASE_SERVICE_ROLE_KEY` configured; otherwise the import continues and
+returns a warning.
+
+Relationship between the three states in this phase:
+
+- **Git repository state:** the imported bare repository preserves full commit
+  history and branch references. There is no push or pull yet.
+- **Tandem project file state:** the default branch files are copied into
+  `project_files` and become the workspace working copy. Tandem edits do not
+  change the bare repository.
+- **Tandem version history:** one initial named version records the imported
+  file set when the service role key is configured.
+
+This phase does not add GitHub OAuth, GitHub repository browsing, branch or
+commit UI, push/pull, pull requests, webhooks or AI Git operations.
 
 ## Scripts and dependencies
 
